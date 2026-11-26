@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -18,9 +19,11 @@ import (
 	"web2pc/internal/auth"
 	"web2pc/internal/cache"
 	"web2pc/internal/config"
+	"web2pc/internal/ddns"
 	"web2pc/internal/execx"
 	"web2pc/internal/gate"
 	"web2pc/internal/mcpserver"
+	"web2pc/internal/openwrt"
 	"web2pc/internal/safety"
 	"web2pc/internal/sysinfo"
 	"web2pc/internal/telemetry"
@@ -38,11 +41,18 @@ type Server struct {
 	gate    *gate.Manager
 	exec    *execx.Manager
 	tunnel  *tunnel.Manager
+	ddns    *ddns.Manager
+	owrt    *openwrt.Manager
 	auth    *auth.Manager
 	mcp     *mcpserver.Server
 	safety  *safety.Evaluator
 	sys     *sysinfo.Collector
 	picking atomic.Bool
+}
+
+func (s *Server) SetConnectivityManagers(d *ddns.Manager, o *openwrt.Manager) {
+	s.ddns = d
+	s.owrt = o
 }
 
 func NewServer(
@@ -65,6 +75,14 @@ func NewServer(
 }
 
 func (s *Server) BaseURL(r *http.Request) string {
+	st := s.store.Get()
+	if st.ConnectivityMode == config.ConnectivityDDNS && s.ddns != nil {
+		if pub := s.ddns.State().PublicURL; pub != "" {
+			if u, err := url.Parse(pub); err == nil {
+				return u.Scheme + "://" + u.Host
+			}
+		}
+	}
 	if pub := s.tunnel.State().PublicURL; pub != "" {
 		return pub
 	}
@@ -72,6 +90,23 @@ func (s *Server) BaseURL(r *http.Request) string {
 		return "http://" + r.Host
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d", s.port)
+}
+
+// PublicMCPHandler mounts ONLY MCP & OAuth endpoints for external DDNS TLS listeners.
+func (s *Server) PublicMCPHandler() http.Handler {
+	mux := http.NewServeMux()
+	s.auth.RegisterRoutes(mux)
+	mux.HandleFunc("/mcp", s.mcp.HandleHTTPMCP)
+	mux.HandleFunc("/sse", s.mcp.HandleLegacySSE)
+	mux.HandleFunc("/messages", s.mcp.HandleLegacySSE)
+	wrapped := s.wrapMiddleware(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/api/") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		wrapped.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) Handler() http.Handler {
@@ -82,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("GET /api/events", s.handleSSE)
 	mux.HandleFunc("POST /api/mode", s.handleSetMode)
+	mux.HandleFunc("POST /api/connectivity", s.handleSetConnectivity)
 	mux.HandleFunc("POST /api/settings", s.handleSettings)
 	mux.HandleFunc("POST /api/project", s.handleSetProject)
 	mux.HandleFunc("POST /api/pick-folder", s.handlePickFolder)
@@ -95,7 +131,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/mcp", s.mcp.HandleHTTPMCP)
 	mux.HandleFunc("/sse", s.mcp.HandleLegacySSE)
 	mux.HandleFunc("/messages", s.mcp.HandleLegacySSE)
+	return s.wrapMiddleware(mux)
+}
 
+func (s *Server) wrapMiddleware(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pathToken := rewritePathToken(r)
 		if !s.securityPreflight(w, r) {
@@ -206,17 +245,22 @@ func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
+	st := s.store.Get()
 	tun := s.tunnel.State()
 	mcpURL := ""
-	if tun.PublicURL != "" {
+	if st.ConnectivityMode == config.ConnectivityDDNS && s.ddns != nil {
+		mcpURL = s.ddns.State().PublicURL
+	} else if tun.PublicURL != "" {
 		mcpURL = fmt.Sprintf("%s/mcp/%s", tun.PublicURL, s.store.Token())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings":      s.store.Redacted(),
 		"platform":      runtime.GOOS + "/" + runtime.GOARCH,
 		"host_info":     s.sys.Snapshot(),
-		"tunnel":       tun,
-		"mcp_url":      mcpURL,
+		"tunnel":        tun,
+		"ddns":          s.ddnsState(),
+		"openwrt":       s.openwrtStatus(),
+		"mcp_url":       mcpURL,
 		"stats":        s.hub.Stats(),
 		"cache":        s.cache.Stats(),
 		"clients":      s.hub.ListClients(),
@@ -275,7 +319,23 @@ func (s *Server) liveSnapshot() map[string]any {
 		"stats":     s.hub.Stats(),
 		"cache":     s.cache.Stats(),
 		"sessions":  s.mcp.ActiveSessions(),
+		"ddns":      s.ddnsState(),
+		"openwrt":   s.openwrtStatus(),
 	}
+}
+
+func (s *Server) ddnsState() any {
+	if s.ddns == nil {
+		return nil
+	}
+	return s.ddns.State()
+}
+
+func (s *Server) openwrtStatus() any {
+	if s.owrt == nil {
+		return nil
+	}
+	return s.owrt.Status()
 }
 
 func (s *Server) writeSSEEvent(w http.ResponseWriter, flusher http.Flusher, evType string, data any) {
@@ -299,6 +359,41 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hub.Log(telemetry.LevelInfo, "SYS", "Permission mode switched -> %s", s.store.Get().Mode)
 	writeJSON(w, http.StatusOK, map[string]any{"settings": s.store.Redacted()})
+}
+
+func (s *Server) handleSetConnectivity(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectivityMode config.ConnectivityMode `json:"connectivity_mode"`
+		DDNS             *config.DDNSConfig      `json:"ddns"`
+		OpenWrt          *config.OpenWrtConfig   `json:"openwrt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	if err := s.store.SetConnectivity(body.ConnectivityMode, body.DDNS, body.OpenWrt); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	st := s.store.Get()
+	s.applyConnectivitySwitch(st)
+	writeJSON(w, http.StatusOK, map[string]any{"settings": s.store.Redacted(), "ddns": s.ddnsState(), "openwrt": s.openwrtStatus()})
+}
+
+func (s *Server) applyConnectivitySwitch(st config.Settings) {
+	if st.ConnectivityMode == config.ConnectivityDDNS {
+		s.tunnel.Stop()
+		if s.ddns != nil {
+			s.ddns.StartAsync(st.DDNS, st.OpenWrt, s.store.Token())
+		}
+		s.hub.Log(telemetry.LevelInfo, "NET", "Connectivity switched -> Direct DDNS (%s)", st.DDNS.Hostname)
+		return
+	}
+	if s.ddns != nil {
+		s.ddns.Stop(context.Background(), st.OpenWrt)
+	}
+	s.tunnel.StartAsync()
+	s.hub.Log(telemetry.LevelInfo, "NET", "Connectivity switched -> Cloudflare Tunnel")
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -464,9 +559,17 @@ func (s *Server) hostAllowed(r *http.Request) bool {
 		return true
 	}
 	if pub := s.tunnel.State().PublicURL; pub != "" {
-		if u, err := url.Parse(pub); err == nil {
-			return strings.EqualFold(r.Host, u.Host)
+		if u, err := url.Parse(pub); err == nil && strings.EqualFold(r.Host, u.Host) {
+			return true
 		}
+	}
+	st := s.store.Get()
+	if st.ConnectivityMode == config.ConnectivityDDNS && st.DDNS.Hostname != "" {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		return strings.EqualFold(host, st.DDNS.Hostname)
 	}
 	return false
 }
