@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Web2PC — Control Plane</title>
+<style>
+  :root {
+    --bg: #0b0e14; --card: #131722; --sub: #0e111a; --border: #23293a;
+    --text: #e6ebf5; --muted: #8b95ab;
+    --yolo: #ef4444; --perm: #f59e0b; --ro: #3b82f6; --ok: #22c55e; --info: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); }
+  header {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 13px 22px; background: var(--card); border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 1.05rem; display: flex; align-items: center; gap: 9px; }
+  main { max-width: 1180px; margin: 18px auto; padding: 0 16px 48px; display: grid; gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .card h2 {
+    margin: 0 0 11px; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .pill { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; font-weight: 700; text-transform: uppercase; border: 1px solid transparent; }
+  .pill.yolo, .pill.err { background: #ef444422; color: #fca5a5; border-color: #ef444455; }
+  .pill.permission, .pill.warn { background: #f59e0b22; color: #fcd34d; border-color: #f59e0b55; }
+  .pill.readonly, .pill.run { background: #3b82f622; color: #93c5fd; border-color: #3b82f655; }
+  .pill.ok { background: #22c55e22; color: #86efac; border-color: #22c55e55; }
+  .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  @media (max-width: 720px) { .modes { grid-template-columns: 1fr; } }
+  .mbtn { text-align: left; padding: 12px; border-radius: 8px; cursor: pointer; background: var(--sub); border: 2px solid var(--border); color: var(--text); }
+  .mbtn strong { display: block; font-size: 0.92rem; margin-bottom: 3px; }
+  .mbtn span { font-size: 0.78rem; color: var(--muted); line-height: 1.35; display: block; }
+  .mbtn.on.yolo { border-color: var(--yolo); background: #ef444416; }
+  .mbtn.on.permission { border-color: var(--perm); background: #f59e0b16; }
+  .mbtn.on.readonly { border-color: var(--ro); background: #3b82f616; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input[type=text], select {
+    flex: 1; min-width: 140px; padding: 8px 10px; border-radius: 6px;
+    border: 1px solid var(--border); background: #090b10; color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem;
+  }
+  select { flex: 0 0 auto; min-width: 100px; }
+  .btn { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--border); background: #1e2433; color: var(--text); font-weight: 600; cursor: pointer; font-size: 0.8rem; }
+  .btn:hover { filter: brightness(1.15); }
+  .btn.primary { background: #d97706; border-color: #f59e0b; color: #fff; }
+  .btn.ok { background: #15803d; border-color: var(--ok); color: #fff; }
+  .btn.no { background: #991b1b; border-color: var(--yolo); color: #fff; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; }
+  .stat-box { background: var(--sub); border: 1px solid var(--border); border-radius: 8px; padding: 9px 6px; }
+  .stat-val { font-size: 1.15rem; font-weight: 800; }
+  .stat-lbl { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; margin-top: 2px; }
+  .bar-bg { height: 7px; background: #090b10; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); margin: 9px 0; }
+  .bar-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); width: 0%; transition: width 0.25s; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.79rem; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .muted { color: var(--muted); font-size: 0.8rem; }
+  .apr { border: 1px solid #f59e0b80; background: #1b170e; border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+  pre { background: #080a0f; border: 1px solid var(--border); border-radius: 6px; padding: 9px; overflow: auto; max-height: 240px; font-size: 0.76rem; white-space: pre-wrap; word-break: break-word; margin: 7px 0 0; }
+  .da { color: #86efac; } .dd { color: #fca5a5; } .dh { color: #93c5fd; }
+  .log-item { border: 1px solid var(--border); border-radius: 7px; margin-bottom: 6px; background: var(--sub); overflow: hidden; }
+  .lh { display: grid; grid-template-columns: 70px 72px 110px 1fr 64px; gap: 8px; padding: 8px 10px; cursor: pointer; font-size: 0.79rem; align-items: center; }
+  .lh:hover { background: #161b28; }
+  .ld { display: none; padding: 9px 10px; border-top: 1px solid var(--border); background: #080a0f; font-size: 0.77rem; }
+  .log-item.open .ld { display: block; }
+  .diag { background: #ef444418; border: 1px solid #ef444455; border-radius: 6px; padding: 7px 9px; margin-bottom: 7px; color: #fecaca; }
+  .console { background: #07090d; border: 1px solid var(--border); border-radius: 7px; padding: 9px; max-height: 220px; overflow: auto; font-family: ui-monospace, monospace; font-size: 0.74rem; line-height: 1.45; }
+  .recent-btn { width: 100%; text-align: left; padding: 6px 9px; margin-top: 5px; background: var(--sub); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: monospace; font-size: 0.77rem; cursor: pointer; }
+  .recent-btn.cur { border-color: var(--ok); }
+  #toast { position: fixed; bottom: 16px; right: 16px; background: #1f2536; border: 1px solid #3c4663; padding: 9px 14px; border-radius: 8px; display: none; font-size: 0.82rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Web2PC <span id="modeBadge" class="pill yolo">yolo</span> <span id="platBadge" class="muted"></span></h1>
+  <div class="muted"><span id="hdrStats"></span> · <span id="connStatus">Connecting SSE...</span></div>
+</header>
+
+<main>
+  <section class="card">
+    <h2><span>Cloudflare Tunnel & MCP Endpoint</span><span id="tunBadge" class="pill warn">starting</span></h2>
+    <div class="row">
+      <input type="text" id="mcpUrl" readonly value="(waiting for Cloudflare Tunnel...)" />
+      <button class="btn primary" onclick="copyLink()">Copy MCP Link</button>
+      <button class="btn" onclick="restartTunnel()">Restart Tunnel</button>
+    </div>
+    <div id="tunInfo" class="muted" style="margin-top:7px;"></div>
+  </section>
+
+  <section class="card">
+    <h2>Execution & Permission Mode</h2>
+    <div class="modes">
+      <button class="mbtn yolo" data-m="yolo" onclick="setMode('yolo')">
+        <strong>1. YOLO (Direct)</strong>
+        <span>Full unrestricted execution for files, PTY shells, and SSH without prompts.</span>
+      </button>
+      <button class="mbtn permission" data-m="permission" onclick="setMode('permission')">
+        <strong>2. Permission Mode</strong>
+        <span>Reads/searches run immediately. Mutating writes, manage ops, and exec pause for Approve/Deny.</span>
+      </button>
+      <button class="mbtn readonly" data-m="readonly" onclick="setMode('readonly')">
+        <strong>3. Read-Only</strong>
+        <span>Reads, searches, and session inspection only. All writes and commands blocked.</span>
+      </button>
+    </div>
+  </section>
+
+  <section class="card" id="pendingCard" style="display:none;">
+    <h2>Approval Queue <span id="pendingCount" class="pill permission">0</span></h2>
+    <div id="pendingList"></div>
+  </section>
+
+  <div class="grid-2">
+    <section class="card">
+      <h2><span>Workspace & Security</span>
+        <label class="muted" style="text-transform:none;font-size:0.78rem;"><input type="checkbox" id="togJail" onchange="setJail(this.checked)" /> Folder Jail</label>
+      </h2>
+      <div class="row">
+        <input type="text" id="projectInput" placeholder="/path/to/project" onkeydown="if(event.key==='Enter') setProject()" />
+        <button class="btn" onclick="setProject()">Set</button>
+        <button class="btn" id="pickBtn" onclick="pickFolder()">Browse</button>
+      </div>
+      <div id="recentList" style="margin-top:8px;"></div>
+    </section>
+
+    <section class="card">
+      <h2><span>Cache Performance</span>
+        <div class="row">
+          <button class="btn" onclick="refreshCache()">Refresh Cache</button>
+          <button class="btn" onclick="clearCache()">Clear</button>
+        </div>
+      </h2>
+      <div class="stats">
+        <div class="stat-box"><div class="stat-val" id="cRate">0%</div><div class="stat-lbl">Hit Rate</div></div>
+        <div class="stat-box"><div class="stat-val" id="cHits">0 / 0</div><div class="stat-lbl">Hits / Miss</div></div>
+        <div class="stat-box"><div class="stat-val" id="cLat">0µs</div><div class="stat-lbl">Avg Hit vs Miss</div></div>
+        <div class="stat-box"><div class="stat-val" id="cAuto">0</div><div class="stat-lbl">Auto Updates</div></div>
+      </div>
+      <div class="bar-bg"><div class="bar-fill" id="cBar"></div></div>
+      <div class="muted" id="cMeta"></div>
+    </section>
+  </div>
+
+  <div class="grid-2">
+    <section class="card">
+      <h2>Connected Clients & Sessions <span id="sessCount" class="pill ok">0</span></h2>
+      <table>
+        <thead><tr><th>Client</th><th>Proto</th><th>Transport</th><th>Reqs</th><th>Last Seen</th></tr></thead>
+        <tbody id="clientsBody"><tr><td colspan="5" class="muted">No clients connected yet.</td></tr></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Available Tools (5)</h2>
+      <table>
+        <thead><tr><th>Tool</th><th>Calls</th><th>Errs</th><th>Avg ms</th><th>Role</th></tr></thead>
+        <tbody id="toolsBody"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2><span>Safety Layer (Pre-Execution Hook)</span><span id="safeBadge" class="pill ok">active in all modes</span></h2>
+    <div id="safetyList" class="muted">No safety alerts triggered.</div>
+  </section>
+
+  <section class="card">
+    <h2>Host System Context</h2>
+    <div id="hostMeta" class="muted">Loading host metrics...</div>
+  </section>
+
+  <section class="card" id="execCard" style="display:none;">
+    <h2>Active Exec / PTY / SSH Sessions</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Kind</th><th>Target</th><th>Status</th><th></th></tr></thead>
+      <tbody id="execBody"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2><span>Execution History</span>
+      <div class="row">
+        <input type="text" id="qAudit" placeholder="Filter tool, status, target..." oninput="drawAudit()" style="flex:0 1 220px;" />
+        <button class="btn" onclick="clearAudit()">Clear</button>
+      </div>
+    </h2>
+    <div id="auditList" class="muted">Waiting for MCP tool calls...</div>
+  </section>
+
+  <section class="card">
+    <h2><span>Verbose Server Logs</span>
+      <div class="row">
+        <span class="muted" style="text-transform:none;">Level:</span>
+        <select id="logLevel" onchange="setLogLevel(this.value)">
+          <option value="trace">trace</option><option value="debug">debug</option>
+          <option value="info">info</option><option value="warn">warn</option><option value="error">error</option>
+        </select>
+      </div>
+    </h2>
+    <div class="console" id="logConsole"></div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const ADMIN = '__WEB2PC_ADMIN__', openIds = new Set();
+let S = { settings:{}, platform:'', tunnel:{}, mcp_url:'', stats:{}, cache:{}, clients:[], tools:[], tool_metrics:[], sessions:0, execs:[], pending:[], audit:[], safety_events:[], logs:[] };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cls = s => (s==='allowed'||s==='approved')?'ok':(s==='running'||s==='waiting_approval')?'warn':'err';
+const diffHtml = t => esc(t).split('\n').map(l => l.startsWith('+++')||l.startsWith('---')||l.startsWith('@@')?`<span class="dh">${l}</span>`:l.startsWith('+')?`<span class="da">${l}</span>`:l.startsWith('-')?`<span class="dd">${l}</span>`:l).join('\n');
+
+function toast(m){const e=document.getElementById('toast');e.textContent=m;e.style.display='block';clearTimeout(window._t);window._t=setTimeout(()=>e.style.display='none',2600);}
+async function api(u,b){const r=await fetch(u,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-Web2Pc-Admin':ADMIN},body:b?JSON.stringify(b):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d;}
+
+function render(){
+  const st = S.settings || {}; const mode = st.mode || 'yolo';
+  const mb = document.getElementById('modeBadge'); mb.className = 'pill ' + mode; mb.textContent = mode;
+  document.getElementById('platBadge').textContent = S.platform || '';
+  document.querySelectorAll('.mbtn').forEach(b => b.classList.toggle('on', b.dataset.m === mode));
+  document.getElementById('togJail').checked = !!st.folder_jail;
+  document.getElementById('logLevel').value = st.log_level || 'info';
+
+  const tun = S.tunnel || {};
+  const tb = document.getElementById('tunBadge');
+  tb.className = 'pill ' + (tun.status==='online'?'ok':tun.status==='restarting'?'err':'warn');
+  tb.textContent = (tun.mode||'quick') + ' · ' + (tun.status||'starting');
+  document.getElementById('mcpUrl').value = S.mcp_url || '(starting Cloudflare tunnel...)';
+  document.getElementById('tunInfo').textContent = tun.error ? ('Error: '+tun.error) : (`Binary: ${tun.binary||'auto'} · Restarts: ${tun.restarts||0}`);
+
+  const pi = document.getElementById('projectInput');
+  if (document.activeElement !== pi) pi.value = st.project_root || '';
+  document.getElementById('recentList').innerHTML = (st.recent_projects||[]).slice(0,5).map(p =>
+    `<button class="recent-btn ${p===st.project_root?'cur':''}" onclick='setProject(${JSON.stringify(p)})'>${esc(p)}</button>`).join('');
+
+  const hi = S.host_info || {}; const hs = hi.static || {};
+  document.getElementById('hostMeta').textContent = hs.os ? `${hs.platform||hs.os} ${hs.platform_version||''} (${hs.arch}) · CPU: ${hs.cpu_model||hs.arch} (${hs.cores||0}c/${hs.threads||0}t, ${Math.round(hi.cpu_pct||0)}%) · RAM: ${hi.mem_avail_mb||0}/${hi.mem_total_mb||0} MB · Up: ${hi.uptime_sec||0}s` : 'Loading...';
+  const gs = S.stats || {};
+  document.getElementById('hdrStats').textContent = `Calls: ${gs.total_calls||0} | Errors: ${gs.total_errors||0} | Safety Blocks: ${gs.safety_blocks||0} | Uptime: ${gs.uptime_sec||0}s`;
+  const sf = S.safety_events || [];
+  document.getElementById('safetyList').innerHTML = sf.length ? sf.slice(0,15).map(e =>
+    `<div style="padding:4px 0;border-bottom:1px solid var(--border);font-size:0.78rem;"><span class="muted">${esc(e.ts)}</span> <span class="pill ${e.action==='block'?'err':'warn'}">${esc(e.action)}</span> <strong>${esc(e.tool)}</strong> (${esc(e.rule_id)}) — ${esc(e.reason)}</div>`
+  ).join('') : 'No safety alerts triggered.';
+  renderCache();
+  renderClientsAndTools();
+  renderPendingAndExecs();
+  drawAudit();
+  renderLogs();
+}
+
+function renderCache(){
+  const c = S.cache || {};
+  document.getElementById('cRate').textContent = (c.hit_rate||0) + '%';
+  document.getElementById('cHits').textContent = `${c.hits||0} / ${c.misses||0}`;
+  document.getElementById('cLat').textContent = `${c.avg_hit_us||0}µs / ${c.avg_miss_us||0}µs`;
+  document.getElementById('cAuto').textContent = c.auto_invalidations || 0;
+  const pct = c.bytes_cap ? Math.min(100, Math.round((c.bytes_used||0)*100/c.bytes_cap)) : 0;
+  document.getElementById('cBar').style.width = pct + '%';
+  document.getElementById('cMeta').textContent = `Cached: ${c.files||0} files, ${c.dirs||0} dirs (${((c.bytes_used||0)/1048576).toFixed(2)} / ${((c.bytes_cap||0)/1048576).toFixed(0)} MB) · Evictions: ${c.evictions||0} · Watcher: ${c.watcher_active?'fsnotify ON':'polling'}`;
+}
+
+function renderClientsAndTools(){
+  const clsList = S.clients || [];
+  document.getElementById('sessCount').textContent = Math.max(S.sessions||0, clsList.length);
+  document.getElementById('clientsBody').innerHTML = clsList.length ? clsList.map(c =>
+    `<tr><td><strong>${esc(c.name)}</strong> ${esc(c.version)}</td><td>${esc(c.protocol||'-')}</td><td>${esc(c.transport)}</td><td>${c.requests}</td><td class="muted">${new Date(c.last_seen).toLocaleTimeString()}</td></tr>`
+  ).join('') : '<tr><td colspan="5" class="muted">No clients connected yet.</td></tr>';
+
+  const metrics = new Map((S.tool_metrics||[]).map(m => [m.name, m]));
+  document.getElementById('toolsBody').innerHTML = (S.tools||[]).map(t => {
+    const m = metrics.get(t.name) || {calls:0, errors:0, avg_ms:0};
+    return `<tr><td><strong>${esc(t.name)}</strong></td><td>${m.calls}</td><td>${m.errors}</td><td>${m.avg_ms}</td><td class="muted">${esc(t.mode)}</td></tr>`;
+  }).join('');
+}
+
+function renderPendingAndExecs(){
+  const p = S.pending || [];
+  document.getElementById('pendingCard').style.display = p.length ? 'block' : 'none';
+  document.getElementById('pendingCount').textContent = p.length;
+  document.getElementById('pendingList').innerHTML = p.map(req => `
+    <div class="apr">
+      <div class="row" style="justify-content:space-between;"><strong>${esc(req.tool)} — ${esc(req.summary)}</strong><span class="muted">${new Date(req.created_at).toLocaleTimeString()}</span></div>
+      ${req.preview?`<pre>${diffHtml(req.preview)}</pre>`:''}
+      <div class="row" style="margin-top:8px;">
+        <button class="btn ok" onclick="decide('${esc(req.id)}',true)">Approve</button>
+        <button class="btn no" onclick="decide('${esc(req.id)}',false)">Deny</button>
+        <input type="text" id="rsn-${esc(req.id)}" placeholder="Optional denial reason..." />
+      </div>
+    </div>`).join('');
+
+  const ex = S.execs || [];
+  document.getElementById('execCard').style.display = ex.length ? 'block' : 'none';
+  document.getElementById('execBody').innerHTML = ex.map(x =>
+    `<tr><td><code>${esc(x.id)}</code></td><td>${esc(x.kind)}</td><td><code>${esc(x.command)}</code></td><td>${esc(x.status)}</td><td>${x.status==='running'?`<button class="btn no" onclick="killExec('${esc(x.id)}')">Kill</button>`:''}</td></tr>`
+  ).join('');
+}
+
+function drawAudit(){
+  const q = (document.getElementById('qAudit').value||'').toLowerCase();
+  const rows = (S.audit||[]).filter(a => !q || `${a.tool} ${a.status} ${a.target} ${a.error} ${a.args}`.toLowerCase().includes(q));
+  document.getElementById('auditList').innerHTML = rows.length ? rows.slice(0,80).map(a => `
+    <div class="log-item ${openIds.has(a.id)?'open':''}" id="a-${esc(a.id)}">
+      <div class="lh" onclick="tog('${esc(a.id)}')">
+        <span class="muted">${esc(a.ts)}</span><strong>${esc(a.tool)}</strong>
+        <span><span class="pill ${cls(a.status)}">${esc(a.status)}</span></span>
+        <span style="font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.target||a.error||a.args)}</span>
+        <span class="muted" style="text-align:right">${a.cache_hit?'⚡ ':''}${a.status==='running'||a.status==='waiting_approval'?'...':a.ms+'ms'}</span>
+      </div>
+      <div class="ld">
+        ${a.error?`<div class="diag"><strong>${esc(a.status)}:</strong> ${esc(a.error)}${a.hint?`<br><strong>Hint:</strong> ${esc(a.hint)}`:''}</div>`:''}
+        <div class="muted">Args</div><pre>${esc(a.args)}</pre>
+        ${a.result?`<div class="muted" style="margin-top:6px">Result</div><pre>${esc(a.result)}</pre>`:''}
+      </div>
+    </div>`).join('') : '<span class="muted">No tool calls recorded yet.</span>';
+}
+
+function renderLogs(){
+  const el = document.getElementById('logConsole');
+  el.innerHTML = (S.logs||[]).slice(0,120).map(l =>
+    `<div><span class="muted">${esc(l.ts)}</span> [<strong>${esc(l.level.toUpperCase())}</strong>] [${esc(l.component)}] ${esc(l.message)}</div>`
+  ).join('') || '<span class="muted">No log lines yet.</span>';
+}
+
+function tog(id){openIds.has(id)?openIds.delete(id):openIds.add(id);document.getElementById('a-'+id)?.classList.toggle('open');}
+async function loadState(){Object.assign(S, await api('/api/state')); render();}
+async function setMode(m){try{S.settings=(await api('/api/mode',{mode:m})).settings;render();toast('Mode: '+m);}catch(e){toast(e.message);}}
+async function setJail(v){try{S.settings=(await api('/api/settings',{folder_jail:v})).settings;render();}catch(e){toast(e.message);}}
+async function setLogLevel(v){try{S.settings=(await api('/api/settings',{log_level:v})).settings;toast('Log level: '+v);}catch(e){toast(e.message);}}
+async function setProject(ov){const path=ov||document.getElementById('projectInput').value.trim();if(!path)return;try{S.settings=(await api('/api/project',{path})).settings;render();toast('Workspace updated');}catch(e){toast(e.message);}}
+async function pickFolder(){const b=document.getElementById('pickBtn');b.disabled=true;try{const d=await api('/api/pick-folder',{});if(d.settings){S.settings=d.settings;render();}}catch(e){toast(e.message);}b.disabled=false;}
+async function restartTunnel(){try{await api('/api/tunnel/restart',{});toast('Restarting Cloudflare tunnel...');}catch(e){toast(e.message);}}
+async function refreshCache(){try{S.cache=(await api('/api/cache/refresh',{})).cache;renderCache();toast('Cache refreshed');}catch(e){toast(e.message);}}
+async function clearCache(){try{S.cache=(await api('/api/cache/clear',{})).cache;renderCache();toast('Cache cleared');}catch(e){toast(e.message);}}
+async function decide(id,ok){const r=document.getElementById('rsn-'+id)?.value||'';try{await api('/api/approvals/'+encodeURIComponent(id),{approved:ok,reason:r});S.pending=S.pending.filter(x=>x.id!==id);render();}catch(e){toast(e.message);}}
+async function killExec(id){try{await api('/api/sessions/kill',{id});loadState();}catch(e){toast(e.message);}}
+async function clearAudit(){try{await api('/api/audit/clear',{});S.audit=[];openIds.clear();drawAudit();}catch(e){toast(e.message);}}
+function copyLink(){navigator.clipboard.writeText(document.getElementById('mcpUrl').value).then(()=>toast('MCP link copied'));}
+
+function connectSSE(){
+  const es = new EventSource('/api/events?admin='+encodeURIComponent(ADMIN));
+  const st = document.getElementById('connStatus');
+  es.addEventListener('connected', ()=>{st.textContent='Live ●';loadState();});
+  es.onerror = ()=>{st.textContent='Reconnecting...';};
+  es.addEventListener('state', ()=>loadState());
+  es.addEventListener('tunnel_changed', ()=>loadState());
+  es.addEventListener('execs_changed', ()=>loadState());
+  es.addEventListener('clients_changed', e=>{S.clients=JSON.parse(e.data);renderClientsAndTools();});
+  es.addEventListener('cache_changed', e=>{S.cache=JSON.parse(e.data);renderCache();});
+  es.addEventListener('stats', e=>{S.stats=JSON.parse(e.data);render();});
+  es.addEventListener('pending_added', e=>{const r=JSON.parse(e.data);S.pending=[...S.pending.filter(x=>x.id!==r.id),r];renderPendingAndExecs();});
+  es.addEventListener('pending_resolved', e=>{const{id}=JSON.parse(e.data);S.pending=S.pending.filter(x=>x.id!==id);renderPendingAndExecs();});
+  es.addEventListener('audit_added', e=>{const a=JSON.parse(e.data);S.audit=[a,...S.audit.filter(x=>x.id!==a.id)].slice(0,300);drawAudit();});
+  es.addEventListener('audit_updated', e=>{const a=JSON.parse(e.data);const i=S.audit.findIndex(x=>x.id===a.id);if(i>=0)S.audit[i]=a;else S.audit.unshift(a);drawAudit();});
+  es.addEventListener('audit_cleared', ()=>{S.audit=[];openIds.clear();drawAudit();});
+  es.addEventListener('safety_event', e=>{S.safety_events=[JSON.parse(e.data),...(S.safety_events||[])].slice(0,100);render();});
+  es.addEventListener('log_added', e=>{const l=JSON.parse(e.data);S.logs.unshift(l);if(S.logs.length>400)S.logs.pop();renderLogs();});
+}
+loadState().then(connectSSE);
+</script>
+</body>
+</html>

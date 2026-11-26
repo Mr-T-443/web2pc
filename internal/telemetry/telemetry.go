@@ -1,0 +1,511 @@
+package telemetry
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Level int
+
+const (
+	LevelTrace Level = iota
+	LevelDebug
+	LevelInfo
+	LevelWarn
+	LevelError
+)
+
+const (
+	maxAuditEntries = 300
+	maxLogEntries   = 400
+	maxResultChars  = 3500
+	maxArgsChars    = 2000
+)
+
+type Event struct {
+	Type string
+	Data any
+}
+
+type LogEntry struct {
+	Timestamp string `json:"ts"`
+	Level     string `json:"level"`
+	Component string `json:"component"`
+	Message   string `json:"message"`
+}
+
+type AuditEntry struct {
+	ID         string `json:"id"`
+	Timestamp  string `json:"ts"`
+	Tool       string `json:"tool"`
+	Mode       string `json:"mode"`
+	Target     string `json:"target"`
+	Args       string `json:"args"`
+	Status     string `json:"status"`
+	Result     string `json:"result,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Hint       string `json:"hint,omitempty"`
+	DurationMs int64  `json:"ms"`
+	CacheHit   bool   `json:"cache_hit,omitempty"`
+}
+
+type ClientRecord struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Version    string    `json:"version"`
+	Protocol   string    `json:"protocol"`
+	Transport  string    `json:"transport"`
+	Remote     string    `json:"remote"`
+	FirstSeen  time.Time `json:"first_seen"`
+	LastSeen   time.Time `json:"last_seen"`
+	Requests   int64     `json:"requests"`
+}
+
+type ToolMetric struct {
+	Name    string `json:"name"`
+	Calls   int64  `json:"calls"`
+	Errors  int64  `json:"errors"`
+	AvgMs   int64  `json:"avg_ms"`
+	totalMs int64
+}
+
+type StatsSnapshot struct {
+	TotalCalls   int64 `json:"total_calls"`
+	TotalErrors  int64 `json:"total_errors"`
+	TotalBlocked int64 `json:"total_blocked"`
+	TotalDenied  int64 `json:"total_denied"`
+	SafetyBlocks int64 `json:"safety_blocks"`
+	UptimeSec    int64 `json:"uptime_sec"`
+}
+
+type SafetyEvent struct {
+	Timestamp string `json:"ts"`
+	Tool      string `json:"tool"`
+	Action    string `json:"action"`
+	RuleID    string `json:"rule_id"`
+	Category  string `json:"category"`
+	Target    string `json:"target"`
+	Reason    string `json:"reason"`
+}
+
+type Hub struct {
+	mu          sync.RWMutex
+	level       atomic.Int32
+	jsonLogs    bool
+	useColor    bool
+	stdioQuiet  bool
+	logFile     *os.File
+	startedAt   time.Time
+	seq         atomic.Uint64
+	subSeq      atomic.Uint64
+	subs        map[uint64]chan Event
+	logs        []LogEntry
+	audit       []AuditEntry
+	safety      []SafetyEvent
+	auditIdx    map[string]int
+	clients     map[string]*ClientRecord
+	toolMetrics map[string]*ToolMetric
+
+	totalCalls   atomic.Int64
+	totalErrors  atomic.Int64
+	totalBlocked atomic.Int64
+	totalDenied  atomic.Int64
+	safetyBlocks atomic.Int64
+}
+
+func NewHub(levelStr string, jsonLogs, stdioQuiet bool, logPath string) (*Hub, error) {
+	h := &Hub{
+		jsonLogs:    jsonLogs,
+		stdioQuiet:  stdioQuiet,
+		useColor:    isTTY(os.Stderr),
+		startedAt:   time.Now(),
+		subs:        make(map[uint64]chan Event),
+		auditIdx:    make(map[string]int),
+		clients:     make(map[string]*ClientRecord),
+		toolMetrics: make(map[string]*ToolMetric),
+	}
+	h.SetLevel(levelStr)
+	if logPath != "" {
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return nil, fmt.Errorf("open log file %q: %w", logPath, err)
+		}
+		h.logFile = f
+	}
+	return h, nil
+}
+
+func (h *Hub) Close() {
+	h.mu.Lock()
+	if h.logFile != nil {
+		_ = h.logFile.Close()
+		h.logFile = nil
+	}
+	h.mu.Unlock()
+}
+
+func (h *Hub) SetLevel(s string) {
+	h.level.Store(int32(parseLevel(s)))
+}
+
+func (h *Hub) Level() string {
+	return levelName(Level(h.level.Load()))
+}
+
+func (h *Hub) Subscribe() (<-chan Event, func()) {
+	id := h.subSeq.Add(1)
+	ch := make(chan Event, 128)
+	h.mu.Lock()
+	h.subs[id] = ch
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		if c, ok := h.subs[id]; ok {
+			delete(h.subs, id)
+			close(c)
+		}
+		h.mu.Unlock()
+	}
+}
+
+func (h *Hub) Broadcast(ev Event) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, ch := range h.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+func (h *Hub) Log(lvl Level, component, format string, args ...any) {
+	if int32(lvl) < h.level.Load() {
+		return
+	}
+	msg := fmt.Sprintf(format, args...)
+	entry := LogEntry{
+		Timestamp: time.Now().Format("15:04:05.000"),
+		Level:     levelName(lvl),
+		Component: component,
+		Message:   msg,
+	}
+
+	h.mu.Lock()
+	h.logs = append([]LogEntry{entry}, h.logs...)
+	if len(h.logs) > maxLogEntries {
+		h.logs = slices.Clone(h.logs[:maxLogEntries])
+	}
+	h.writeSinkLocked(entry)
+	h.mu.Unlock()
+
+	h.Broadcast(Event{Type: "log_added", Data: entry})
+}
+
+func (h *Hub) writeSinkLocked(e LogEntry) {
+	var line string
+	if h.jsonLogs {
+		b, _ := json.Marshal(e)
+		line = string(b) + "\n"
+	} else if h.useColor {
+		line = fmt.Sprintf("%s \x1b[%sm[%-5s]\x1b[0m [%-5s] %s\n", e.Timestamp, levelColor(e.Level), strings.ToUpper(e.Level), e.Component, e.Message)
+	} else {
+		line = fmt.Sprintf("%s [%-5s] [%-5s] %s\n", e.Timestamp, strings.ToUpper(e.Level), e.Component, e.Message)
+	}
+	if !h.stdioQuiet {
+		_, _ = os.Stderr.WriteString(line)
+	}
+	if h.logFile != nil {
+		_, _ = h.logFile.WriteString(line)
+	}
+}
+
+func (h *Hub) RecordClient(id, name, version, protocol, transport, remote string) {
+	if id == "" {
+		id = name + "@" + remote
+	}
+	now := time.Now()
+	h.mu.Lock()
+	rec, ok := h.clients[id]
+	if !ok {
+		rec = &ClientRecord{
+			ID:        id,
+			Name:      name,
+			Version:   version,
+			Protocol:  protocol,
+			Transport: transport,
+			Remote:    remote,
+			FirstSeen: now,
+		}
+		h.clients[id] = rec
+	}
+	if name != "" {
+		rec.Name = name
+	}
+	if version != "" {
+		rec.Version = version
+	}
+	if protocol != "" {
+		rec.Protocol = protocol
+	}
+	if transport != "" {
+		rec.Transport = transport
+	}
+	if remote != "" {
+		rec.Remote = remote
+	}
+	rec.LastSeen = now
+	rec.Requests++
+	h.mu.Unlock()
+	h.Broadcast(Event{Type: "clients_changed", Data: h.ListClients()})
+}
+
+func (h *Hub) ListClients() []ClientRecord {
+	h.mu.RLock()
+	out := make([]ClientRecord, 0, len(h.clients))
+	for _, c := range h.clients {
+		out = append(out, *c)
+	}
+	h.mu.RUnlock()
+	slices.SortFunc(out, func(a, b ClientRecord) int {
+		return b.LastSeen.Compare(a.LastSeen)
+	})
+	return out
+}
+
+func (h *Hub) StartAudit(entry AuditEntry) string {
+	if entry.ID == "" {
+		entry.ID = fmt.Sprintf("aud-%d-%d", time.Now().Unix(), h.seq.Add(1))
+	}
+	if entry.Timestamp == "" {
+		entry.Timestamp = time.Now().Format("15:04:05")
+	}
+	if entry.Status == "" {
+		entry.Status = "running"
+	}
+	entry.Args = Truncate(entry.Args, maxArgsChars)
+	h.totalCalls.Add(1)
+
+	h.mu.Lock()
+	h.audit = append(h.audit, entry)
+	if len(h.audit) > maxAuditEntries {
+		h.audit = slices.Clone(h.audit[len(h.audit)-maxAuditEntries:])
+		h.rebuildAuditIndexLocked()
+	} else {
+		h.auditIdx[entry.ID] = len(h.audit) - 1
+	}
+	h.mu.Unlock()
+
+	h.Log(LevelInfo, "TOOL", "--> %-7s mode=%s args=%s", entry.Tool, entry.Mode, entry.Args)
+	h.Broadcast(Event{Type: "audit_added", Data: entry})
+	h.Broadcast(Event{Type: "stats", Data: h.Stats()})
+	return entry.ID
+}
+
+func (h *Hub) UpdateAudit(id string, mutate func(*AuditEntry)) {
+	h.mu.Lock()
+	idx, ok := h.auditIdx[id]
+	if !ok || idx < 0 || idx >= len(h.audit) {
+		h.mu.Unlock()
+		return
+	}
+	prev := h.audit[idx].Status
+	mutate(&h.audit[idx])
+	h.audit[idx].Result = Truncate(h.audit[idx].Result, maxResultChars)
+	updated := h.audit[idx]
+	if prev != updated.Status && updated.Status != "running" && updated.Status != "waiting_approval" {
+		h.recordToolMetricLocked(updated.Tool, updated.Status, updated.DurationMs)
+	}
+	h.mu.Unlock()
+
+	if prev != updated.Status {
+		h.bumpStatusCounters(updated.Status)
+		h.logAuditCompletion(updated)
+	}
+	h.Broadcast(Event{Type: "audit_updated", Data: updated})
+	h.Broadcast(Event{Type: "stats", Data: h.Stats()})
+}
+
+func (h *Hub) ClearAudit() {
+	h.mu.Lock()
+	h.audit = h.audit[:0]
+	clear(h.auditIdx)
+	h.mu.Unlock()
+	h.Broadcast(Event{Type: "audit_cleared", Data: map[string]bool{"ok": true}})
+}
+
+func (h *Hub) ListAudit() []AuditEntry {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]AuditEntry, len(h.audit))
+	for i := range h.audit {
+		out[i] = h.audit[len(h.audit)-1-i]
+	}
+	return out
+}
+
+func (h *Hub) ListLogs() []LogEntry {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return slices.Clone(h.logs)
+}
+
+func (h *Hub) ListToolMetrics() []ToolMetric {
+	h.mu.RLock()
+	out := make([]ToolMetric, 0, len(h.toolMetrics))
+	for _, m := range h.toolMetrics {
+		cp := *m
+		if cp.Calls > 0 {
+			cp.AvgMs = cp.totalMs / cp.Calls
+		}
+		out = append(out, cp)
+	}
+	h.mu.RUnlock()
+	slices.SortFunc(out, func(a, b ToolMetric) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+func (h *Hub) Stats() StatsSnapshot {
+	return StatsSnapshot{
+		TotalCalls:   h.totalCalls.Load(),
+		TotalErrors:  h.totalErrors.Load(),
+		TotalBlocked: h.totalBlocked.Load(),
+		TotalDenied:  h.totalDenied.Load(),
+		SafetyBlocks: h.safetyBlocks.Load(),
+		UptimeSec:    int64(time.Since(h.startedAt).Seconds()),
+	}
+}
+
+func (h *Hub) RecordSafety(ev SafetyEvent) {
+	if ev.Timestamp == "" {
+		ev.Timestamp = time.Now().Format("15:04:05")
+	}
+	if ev.Action == "block" {
+		h.safetyBlocks.Add(1)
+	}
+	h.mu.Lock()
+	h.safety = append([]SafetyEvent{ev}, h.safety...)
+	if len(h.safety) > 100 {
+		h.safety = slices.Clone(h.safety[:100])
+	}
+	h.mu.Unlock()
+	h.Log(LevelWarn, "SAFE", "[%s] tool=%s rule=%s target=%s reason=%s",
+		strings.ToUpper(ev.Action), ev.Tool, ev.RuleID, Truncate(ev.Target, 80), ev.Reason)
+	h.Broadcast(Event{Type: "safety_event", Data: ev})
+	h.Broadcast(Event{Type: "stats", Data: h.Stats()})
+}
+
+func (h *Hub) ListSafety() []SafetyEvent {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return slices.Clone(h.safety)
+}
+
+func (h *Hub) rebuildAuditIndexLocked() {
+	clear(h.auditIdx)
+	for i, e := range h.audit {
+		h.auditIdx[e.ID] = i
+	}
+}
+
+func (h *Hub) recordToolMetricLocked(name, status string, ms int64) {
+	m, ok := h.toolMetrics[name]
+	if !ok {
+		m = &ToolMetric{Name: name}
+		h.toolMetrics[name] = m
+	}
+	m.Calls++
+	m.totalMs += ms
+	if status != "allowed" && status != "approved" {
+		m.Errors++
+	}
+}
+
+func (h *Hub) bumpStatusCounters(status string) {
+	switch status {
+	case "error", "timeout", "cancelled":
+		h.totalErrors.Add(1)
+	case "blocked_readonly", "blocked_jail":
+		h.totalBlocked.Add(1)
+		h.totalErrors.Add(1)
+	case "denied":
+		h.totalDenied.Add(1)
+		h.totalErrors.Add(1)
+	}
+}
+
+func (h *Hub) logAuditCompletion(u AuditEntry) {
+	switch u.Status {
+	case "allowed", "approved":
+		h.Log(LevelInfo, "OK", "<-- %-7s %s (%dms, cache=%v)", u.Tool, u.Status, u.DurationMs, u.CacheHit)
+	case "denied", "timeout":
+		h.Log(LevelWarn, "DENY", "<-- %-7s [%s] (%dms) %s", u.Tool, u.Status, u.DurationMs, u.Error)
+	case "waiting_approval":
+		h.Log(LevelInfo, "GATE", "||| %-7s waiting approval: %s", u.Tool, u.Target)
+	default:
+		h.Log(LevelError, "ERR", "<-- %-7s [%s] (%dms) %s | %s", u.Tool, u.Status, u.DurationMs, u.Error, u.Hint)
+	}
+}
+
+func Truncate(s string, limit int) string {
+	if limit <= 0 || len(s) <= limit {
+		return s
+	}
+	return s[:limit] + "\n...[truncated]"
+}
+
+func parseLevel(s string) Level {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "trace":
+		return LevelTrace
+	case "debug":
+		return LevelDebug
+	case "warn":
+		return LevelWarn
+	case "error":
+		return LevelError
+	default:
+		return LevelInfo
+	}
+}
+
+func levelName(l Level) string {
+	switch l {
+	case LevelTrace:
+		return "trace"
+	case LevelDebug:
+		return "debug"
+	case LevelWarn:
+		return "warn"
+	case LevelError:
+		return "error"
+	default:
+		return "info"
+	}
+}
+
+func levelColor(l string) string {
+	switch l {
+	case "trace":
+		return "90"
+	case "debug":
+		return "36"
+	case "warn":
+		return "33"
+	case "error":
+		return "31"
+	default:
+		return "32"
+	}
+}
+
+func isTTY(f *os.File) bool {
+	st, err := f.Stat()
+	return err == nil && (st.Mode()&os.ModeCharDevice) != 0
+}

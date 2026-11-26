@@ -1,0 +1,14 @@
+# Ignore everything by default
+*
+
+# Allowlist: tracked project files only
+!.gitignore
+!LICENSE
+!Makefile
+!README.md
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
