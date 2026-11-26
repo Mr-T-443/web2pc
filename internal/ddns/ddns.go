@@ -59,6 +59,7 @@ type Manager struct {
 	state    State
 	cancel   context.CancelFunc
 	srv      *http.Server
+	srvs     []*http.Server
 	lastV4   string
 	lastV6   string
 }
@@ -118,7 +119,9 @@ func (m *Manager) Stop(ctx context.Context, owrtCfg config.OpenWrtConfig) {
 		m.cancel = nil
 	}
 	srv := m.srv
+	srvs := m.srvs
 	m.srv = nil
+	m.srvs = nil
 	m.lastV4 = ""
 	m.lastV6 = ""
 	m.mu.Unlock()
@@ -126,6 +129,11 @@ func (m *Manager) Stop(ctx context.Context, owrtCfg config.OpenWrtConfig) {
 	if srv != nil {
 		sCtx, c := context.WithTimeout(ctx, 3*time.Second)
 		_ = srv.Shutdown(sCtx)
+		c()
+	}
+	for _, s := range srvs {
+		sCtx, c := context.WithTimeout(ctx, 3*time.Second)
+		_ = s.Shutdown(sCtx)
 		c()
 	}
 	if m.owrt != nil && owrtCfg.Enabled {
@@ -168,27 +176,88 @@ func (m *Manager) startTLSServer(_ context.Context, cfg config.DDNSConfig) error
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	listeners, err := listenNonTailscale(port)
 	if err != nil {
 		return fmt.Errorf("listen :%d: %w", port, err)
 	}
-	srv := &http.Server{
-		Handler:           m.handler,
-		TLSConfig:         tlsCfg,
-		ReadHeaderTimeout: 10 * time.Second,
+	srvs := make([]*http.Server, 0, len(listeners))
+	for _, ln := range listeners {
+		srv := &http.Server{
+			Handler:           m.handler,
+			TLSConfig:         tlsCfg,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		srvs = append(srvs, srv)
+		go m.serveTLSListener(srv, ln)
 	}
 	m.mu.Lock()
-	m.srv = srv
+	m.srvs = srvs
 	m.mu.Unlock()
-	go func() {
-		if sErr := srv.ServeTLS(ln, "", ""); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
-			st := m.State()
-			st.Status = "error"
-			st.Error = sErr.Error()
-			m.setState(st)
-		}
-	}()
 	return nil
+}
+
+func (m *Manager) serveTLSListener(srv *http.Server, ln net.Listener) {
+	if sErr := srv.ServeTLS(ln, "", ""); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+		st := m.State()
+		st.Status = "error"
+		st.Error = sErr.Error()
+		m.setState(st)
+	}
+}
+
+func listenNonTailscale(port int) ([]net.Listener, error) {
+	if ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port)); err == nil {
+		return []net.Listener{ln}, nil
+	} else if !strings.Contains(err.Error(), "address already in use") {
+		return nil, err
+	}
+	addrs := nonTailscaleBindAddrs()
+	var out []net.Listener
+	for _, ip := range addrs {
+		ln, err := net.Listen("tcp", net.JoinHostPort(ip, fmt.Sprintf("%d", port)))
+		if err == nil {
+			out = append(out, ln)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("bind :%d failed (address already in use on all interfaces)", port)
+	}
+	return out, nil
+}
+
+func nonTailscaleBindAddrs() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var addrs []string
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || strings.HasPrefix(ifc.Name, "tailscale") {
+			continue
+		}
+		addrs = append(addrs, ifaceBindAddrs(ifc)...)
+	}
+	return addrs
+}
+
+func ifaceBindAddrs(ifc net.Interface) []string {
+	ifList, err := ifc.Addrs()
+	if err != nil {
+		return nil
+	}
+	var addrs []string
+	for _, a := range ifList {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		addr, ok := netip.AddrFromSlice(ipNet.IP)
+		if !ok || addr.IsLinkLocalUnicast() || netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
+			continue
+		}
+		addrs = append(addrs, addr.Unmap().String())
+	}
+	return addrs
 }
 
 func (m *Manager) buildTLSConfig(cfg config.DDNSConfig) (*tls.Config, error) {
