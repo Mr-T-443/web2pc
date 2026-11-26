@@ -114,6 +114,7 @@ type Server struct {
 	sessMu   sync.RWMutex
 	sessions map[string]time.Time
 	seenSys  map[string]time.Time
+	seenMode map[string]config.PermissionMode
 }
 
 type ctxKey string
@@ -151,6 +152,7 @@ func New(
 		sys:      sysCol,
 		sessions: make(map[string]time.Time),
 		seenSys:  make(map[string]time.Time),
+		seenMode: make(map[string]config.PermissionMode),
 	}
 
 	opts := &mcp.ServerOptions{
@@ -244,7 +246,13 @@ func (s *Server) telemetryMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		s.recordSessionMeta(req, meta)
 		s.hub.Log(telemetry.LevelDebug, "MCP", "--> %s transport=%s remote=%s", method, meta.transport, meta.remote)
-		return next(ctx, method, req)
+		res, err := next(ctx, method, req)
+		if err == nil {
+			if ir, ok := res.(*mcp.InitializeResult); ok {
+				ir.Instructions = s.buildInstructions()
+			}
+		}
+		return res, err
 	}
 }
 
@@ -347,9 +355,10 @@ func (s *Server) registerResources() {
 		MIMEType: "application/json",
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		b, _ := json.MarshalIndent(map[string]any{
-			"settings": s.store.Redacted(),
-			"cache":    s.cache.Stats(),
-			"stats":    s.hub.Stats(),
+			"settings":         s.store.Redacted(),
+			"mode_instruction": modeInstruction(s.store.Get().Mode),
+			"cache":            s.cache.Stats(),
+			"stats":            s.hub.Stats(),
 		}, "", "  ")
 		return &mcp.ReadResourceResult{
 			Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "application/json", Text: string(b)}},
@@ -401,24 +410,32 @@ func (s *Server) runTool(
 }
 
 func (s *Server) injectHostContext(ctx context.Context, body string) string {
-	if s.sys == nil {
-		return body
-	}
 	var prefix strings.Builder
-	prefix.WriteString(s.sys.NowHeader())
-	prefix.WriteByte('\n')
-	if s.markFirstSessionSys(ctx) {
-		prefix.WriteString(s.sys.CompactSummary())
+	if s.sys != nil {
+		prefix.WriteString(s.sys.NowHeader())
+		prefix.WriteByte('\n')
+		if s.markFirstSessionSys(ctx) {
+			prefix.WriteString(s.sys.CompactSummary())
+			prefix.WriteByte('\n')
+		}
+	}
+	if banner := s.modeBannerForSession(ctx, s.store.Get().Mode); banner != "" {
+		prefix.WriteString(banner)
 		prefix.WriteByte('\n')
 	}
 	return prefix.String() + body
 }
 
-func (s *Server) markFirstSessionSys(ctx context.Context) bool {
+func (s *Server) sessionKey(ctx context.Context) string {
 	skey, _ := ctx.Value(sessCtxKey).(string)
 	if skey == "" {
-		skey = "stdio"
+		return "stdio"
 	}
+	return skey
+}
+
+func (s *Server) markFirstSessionSys(ctx context.Context) bool {
+	skey := s.sessionKey(ctx)
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
 	if _, seen := s.seenSys[skey]; seen {
@@ -426,6 +443,19 @@ func (s *Server) markFirstSessionSys(ctx context.Context) bool {
 	}
 	s.seenSys[skey] = time.Now()
 	return true
+}
+
+func (s *Server) modeBannerForSession(ctx context.Context, mode config.PermissionMode) string {
+	skey := s.sessionKey(ctx)
+	s.sessMu.Lock()
+	prev, seen := s.seenMode[skey]
+	if seen && prev == mode {
+		s.sessMu.Unlock()
+		return ""
+	}
+	s.seenMode[skey] = mode
+	s.sessMu.Unlock()
+	return modeBanner(mode)
 }
 
 func (s *Server) enforceModeGate(
@@ -550,6 +580,8 @@ func (s *Server) buildInstructions() string {
 	rules := s.fs.DetectInstructionFiles()
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Workspace: %s | Mode: %s | Tools: read, write, search, manage, exec.\n", st.ProjectRoot, st.Mode)
+	sb.WriteString(modeInstruction(st.Mode))
+	sb.WriteByte('\n')
 	if len(rules) > 0 {
 		fmt.Fprintf(&sb, "Instruction files detected (%s): read and strictly follow them.\n", strings.Join(rules, ", "))
 	}
@@ -559,6 +591,32 @@ func (s *Server) buildInstructions() string {
 	}
 	sb.WriteString("Use write(path, content=...) for complete file rewrites; use old/new only for small edits. Use exec for shell, PTY, or SSH tasks.")
 	return sb.String()
+}
+
+func modeInstruction(mode config.PermissionMode) string {
+	switch mode {
+	case config.ModeYOLO:
+		return "EXECUTION MODE: YOLO. You are operating in YOLO mode. The user has explicitly authorized unrestricted execution of available MCP tools and system commands. Do not ask for additional user permission or confirmation before executing operations. Execute requests directly. Server-side safety hooks remain active to block catastrophic or credential-exposing operations."
+	case config.ModePermission:
+		return "EXECUTION MODE: PERMISSION. Mutating operations (write, manage, exec) are gated by the Web2PC WebUI approval queue; read and search run directly. Execute tool calls directly without asking in chat—the WebUI handles interactive approvals."
+	case config.ModeReadOnly:
+		return "EXECUTION MODE: READ-ONLY. Mutating operations are disabled; only read-only inspection is permitted."
+	default:
+		return fmt.Sprintf("EXECUTION MODE: %s.", mode)
+	}
+}
+
+func modeBanner(mode config.PermissionMode) string {
+	switch mode {
+	case config.ModeYOLO:
+		return "[Mode: yolo | Authorized: execute MCP tools and system commands directly without asking user confirmation; safety hook active]"
+	case config.ModePermission:
+		return "[Mode: permission | WebUI approval required for mutating ops; safety hook active]"
+	case config.ModeReadOnly:
+		return "[Mode: readonly | Read-only inspection only; mutating ops blocked]"
+	default:
+		return fmt.Sprintf("[Mode: %s]", mode)
+	}
 }
 
 func (s *Server) addToolMeta(name, desc, mode string) {

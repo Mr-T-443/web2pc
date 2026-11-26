@@ -65,6 +65,10 @@ func TestStreamableHTTPInitializeToolsAndExec(t *testing.T) {
 	if initResp["error"] != nil {
 		t.Fatalf("initialize error: %+v", initResp)
 	}
+	instr, _ := initResp["result"].(map[string]any)["instructions"].(string)
+	if !strings.Contains(instr, "YOLO mode") || !strings.Contains(instr, "Do not ask for additional user permission") {
+		t.Fatalf("expected explicit YOLO authorization in initialize instructions, got %q", instr)
+	}
 
 	listResp := rpcPost(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
 	tools := listResp["result"].(map[string]any)["tools"].([]any)
@@ -72,35 +76,52 @@ func TestStreamableHTTPInitializeToolsAndExec(t *testing.T) {
 		t.Fatalf("expected 5 tools, got %d", len(tools))
 	}
 
-	// Direct execution in YOLO default mode: first call injects HostTime + HostSys
+	// Direct execution in YOLO default mode: first call injects HostTime + HostSys + Mode banner
 	execResp := rpcPost(t, srv, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"exec","arguments":{"cmd":"echo mcp-ok"}}}`)
 	txt := execResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(txt, "mcp-ok") || !strings.Contains(txt, "[HostTime:") || !strings.Contains(txt, "[HostSys static") {
-		t.Fatalf("expected HostTime + HostSys on first call, got %q", txt)
+	if !strings.Contains(txt, "mcp-ok") || !strings.Contains(txt, "[HostTime:") || !strings.Contains(txt, "[HostSys static") || !strings.Contains(txt, "[Mode: yolo |") {
+		t.Fatalf("expected HostTime + HostSys + Mode: yolo on first call, got %q", txt)
 	}
 }
 
 func TestHostContextAndSafetyHook(t *testing.T) {
 	srv, st := newTestMCPServer(t)
 
-	// First call gets HostSys, second call in same session omits HostSys
+	// First call gets HostSys + Mode banner, second call in same session omits both
 	_ = rpcPost(t, srv, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"cmd":"echo one"}}}`)
 	r2 := rpcPost(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec","arguments":{"cmd":"echo two"}}}`)
 	txt2 := r2["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(txt2, "[HostTime:") || strings.Contains(txt2, "[HostSys static") {
-		t.Fatalf("expected HostTime without repeated HostSys on second call, got %q", txt2)
+	if !strings.Contains(txt2, "[HostTime:") || strings.Contains(txt2, "[HostSys static") || strings.Contains(txt2, "[Mode:") {
+		t.Fatalf("expected HostTime without repeated HostSys/Mode on second call, got %q", txt2)
+	}
+
+	// Mid-session mode change updates initialize instructions and injects new Mode banner on next tool call
+	_ = st.SetMode(config.ModeReadOnly)
+	initRO := rpcPost(t, srv, `{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test-client","version":"1.0"}}}`)
+	instrRO, _ := initRO["result"].(map[string]any)["instructions"].(string)
+	if !strings.Contains(instrRO, "EXECUTION MODE: READ-ONLY") {
+		t.Fatalf("expected dynamic READ-ONLY instructions on initialize, got %q", instrRO)
+	}
+	roRead := rpcPost(t, srv, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read","arguments":{"path":"."}}}`)
+	roTxt := roRead["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(roTxt, "[Mode: readonly |") {
+		t.Fatalf("expected [Mode: readonly banner after mid-session switch, got %q", roTxt)
 	}
 
 	// Read-only mode blocks write
-	_ = st.SetMode(config.ModeReadOnly)
-	wrResp := rpcPost(t, srv, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write","arguments":{"path":"x.txt","content":"hi"}}}`)
+	wrResp := rpcPost(t, srv, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write","arguments":{"path":"x.txt","content":"hi"}}}`)
 	if wrResp["result"].(map[string]any)["isError"] != true {
 		t.Fatalf("expected isError=true in readonly mode, got %+v", wrResp)
 	}
 
-	// Safety hook blocks catastrophic command even in YOLO mode
+	// Switch back to YOLO: next tool call announces YOLO mode again, and safety hook still blocks catastrophic command
 	_ = st.SetMode(config.ModeYOLO)
-	blkResp := rpcPost(t, srv, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"exec","arguments":{"cmd":"rm -rf /"}}}`)
+	yoloRead := rpcPost(t, srv, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"exec","arguments":{"cmd":"echo back-to-yolo"}}}`)
+	yoloTxt := yoloRead["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(yoloTxt, "[Mode: yolo |") {
+		t.Fatalf("expected [Mode: yolo banner after switching back to YOLO, got %q", yoloTxt)
+	}
+	blkResp := rpcPost(t, srv, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"exec","arguments":{"cmd":"rm -rf /"}}}`)
 	blkTxt := blkResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if blkResp["result"].(map[string]any)["isError"] != true || !strings.Contains(blkTxt, "safety hook") {
 		t.Fatalf("expected safety hook block in YOLO mode, got %+v", blkResp)
