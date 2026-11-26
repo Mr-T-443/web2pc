@@ -18,7 +18,7 @@ import (
 	"web2pc/internal/tunnel"
 )
 
-func newTestWebUI(t *testing.T) (*Server, string) {
+func newTestWebUI(t *testing.T) (http.Handler, string) {
 	t.Helper()
 	home := t.TempDir()
 	proj := t.TempDir()
@@ -39,12 +39,11 @@ func newTestWebUI(t *testing.T) (*Server, string) {
 	eval := safety.NewEvaluator(home, safety.DefaultPolicy())
 	sysCol := sysinfo.NewCollector()
 	ms := mcpserver.New(st, hub, c, fsSvc, em, gm, am, eval, sysCol)
-	return NewServer(9494, st, hub, c, gm, em, tm, am, ms, eval, sysCol), am.AdminSecret()
+	return NewServer(9494, st, hub, c, gm, em, tm, am, ms, eval, sysCol).Handler(), am.AdminSecret()
 }
 
 func TestRouterSecurityAndEndpoints(t *testing.T) {
-	srv, admin := newTestWebUI(t)
-	h := srv.Handler()
+	h, admin := newTestWebUI(t)
 
 	// Index served locally
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/", nil)
@@ -97,15 +96,5 @@ func TestRouterSecurityAndEndpoints(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s /mcp/tok123 status=%d", m, rec.Code)
 		}
-	}
-
-	// PublicMCPHandler must NOT expose /api/state or /
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/api/state", nil)
-	req.Host = "127.0.0.1:9494"
-	req.RemoteAddr = "127.0.0.1:55555"
-	rec = httptest.NewRecorder()
-	srv.PublicMCPHandler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected PublicMCPHandler to return 404 for /api/state, got %d", rec.Code)
 	}
 }

@@ -83,40 +83,13 @@
 
 <main>
   <section class="card">
-    <h2><span>Remote Connectivity & MCP Endpoint</span><span id="tunBadge" class="pill warn">starting</span></h2>
-    <div class="modes" style="grid-template-columns:1fr 1fr;margin-bottom:10px;">
-      <button class="mbtn readonly" data-c="cloudflare" onclick="switchConnectivity('cloudflare')">
-        <strong>1. Cloudflare Tunnel</strong>
-        <span>Zero port forwarding, works behind CGNAT.</span>
-      </button>
-      <button class="mbtn permission" data-c="ddns" onclick="switchConnectivity('ddns')">
-        <strong>2. Direct DDNS (IPv4 + IPv6)</strong>
-        <span>Direct TLS via DDNS hostname + optional OpenWrt fw4.</span>
-      </button>
-    </div>
+    <h2><span>Cloudflare Tunnel & MCP Endpoint</span><span id="tunBadge" class="pill warn">starting</span></h2>
     <div class="row">
-      <input type="text" id="mcpUrl" readonly value="(waiting for endpoint...)" />
+      <input type="text" id="mcpUrl" readonly value="(waiting for Cloudflare Tunnel...)" />
       <button class="btn primary" onclick="copyLink()">Copy MCP Link</button>
       <button class="btn" onclick="restartTunnel()">Restart Tunnel</button>
     </div>
     <div id="tunInfo" class="muted" style="margin-top:7px;"></div>
-    <div id="ddnsPanel" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
-      <div class="row" style="margin-bottom:6px;">
-        <input type="text" id="ddnsHost" placeholder="DDNS hostname (e.g. pbt-gameserver.freeddns.org)" />
-        <select id="ddnsProv"><option value="external">external (router-managed)</option><option value="dynu">dynu</option><option value="duckdns">duckdns</option><option value="dyndns2">dyndns2</option><option value="custom">custom</option></select>
-        <input type="text" id="ddnsPort" style="max-width:90px;" placeholder="8443" />
-        <select id="ddnsTLS"><option value="autocert">TLS: Let's Encrypt</option><option value="custom">TLS: Custom PEM</option></select>
-      </div>
-      <div class="row" style="margin-bottom:6px;">
-        <label class="row" style="flex:0 0 auto;"><input type="checkbox" id="owrtEnabled" /> OpenWrt Auto-Forward</label>
-        <input type="text" id="owrtHost" placeholder="192.168.1.1" style="max-width:140px;" />
-        <input type="text" id="owrtUser" placeholder="root" style="max-width:80px;" />
-        <input type="password" id="owrtPass" placeholder="Router SSH password (or env)" style="max-width:180px;" />
-        <label class="row" style="flex:0 0 auto;" title="Skip SSH known_hosts check for local LAN router"><input type="checkbox" id="owrtInsecure" /> Skip SSH Key</label>
-        <button class="btn ok" onclick="saveDDNS()">Apply DDNS</button>
-      </div>
-      <div id="ddnsMeta" class="muted"></div>
-    </div>
   </section>
 
   <section class="card">
@@ -252,33 +225,12 @@ function render(){
   document.getElementById('togJail').checked = !!st.folder_jail;
   document.getElementById('logLevel').value = st.log_level || 'info';
 
-  const cm = st.connectivity_mode || 'cloudflare';
-  document.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === cm));
-  document.getElementById('ddnsPanel').style.display = cm === 'ddns' ? 'block' : 'none';
-  const dd = st.ddns || {}; const ow = st.openwrt || {}; const ds = S.ddns || {}; const os = S.openwrt || {};
-  if (document.activeElement.id !== 'ddnsHost') document.getElementById('ddnsHost').value = dd.hostname || '';
-  document.getElementById('ddnsProv').value = dd.provider || 'external';
-  if (document.activeElement.id !== 'ddnsPort') document.getElementById('ddnsPort').value = dd.listen_port || 8443;
-  document.getElementById('ddnsTLS').value = dd.tls_mode || 'autocert';
-  document.getElementById('owrtEnabled').checked = !!ow.enabled;
-  document.getElementById('owrtInsecure').checked = !!ow.insecure_host_key;
-  if (document.activeElement.id !== 'owrtHost') document.getElementById('owrtHost').value = ow.host || '192.168.1.1';
-  if (document.activeElement.id !== 'owrtUser') document.getElementById('owrtUser').value = ow.user || 'root';
-  document.getElementById('ddnsMeta').textContent = ds.enabled ? `Stack: ${ds.stack_mode||'-'} · IPv4: ${ds.ipv4||'-'} · IPv6: ${ds.ipv6||'-'} · DNS: ${ds.dns_status||'-'}${ds.cgnat?' (CGNAT WARNING!)':''} · OpenWrt: ${os.state||'disabled'}${ds.error?' · Err: '+ds.error:''}` : '';
-
   const tun = S.tunnel || {};
   const tb = document.getElementById('tunBadge');
-  if (cm === 'ddns') {
-    tb.className = 'pill ' + (ds.status==='online'?'ok':ds.status==='error'?'err':'warn');
-    tb.textContent = 'ddns · ' + (ds.status||'starting');
-    document.getElementById('mcpUrl').value = ds.public_url || S.mcp_url || '(starting Direct DDNS...)';
-    document.getElementById('tunInfo').textContent = ds.error ? ('Error: '+ds.error) : (`TLS: ${ds.tls_mode||'autocert'} · DNS: ${ds.dns_status||'-'} · Stack: ${ds.stack_mode||'-'}`);
-  } else {
-    tb.className = 'pill ' + (tun.status==='online'?'ok':tun.status==='restarting'?'err':'warn');
-    tb.textContent = (tun.mode||'quick') + ' · ' + (tun.status||'starting');
-    document.getElementById('mcpUrl').value = S.mcp_url || '(starting Cloudflare tunnel...)';
-    document.getElementById('tunInfo').textContent = tun.error ? ('Error: '+tun.error) : (`Binary: ${tun.binary||'auto'} · Restarts: ${tun.restarts||0}`);
-  }
+  tb.className = 'pill ' + (tun.status==='online'?'ok':tun.status==='restarting'?'err':'warn');
+  tb.textContent = (tun.mode||'quick') + ' · ' + (tun.status||'starting');
+  document.getElementById('mcpUrl').value = S.mcp_url || '(starting Cloudflare tunnel...)';
+  document.getElementById('tunInfo').textContent = tun.error ? ('Error: '+tun.error) : (`Binary: ${tun.binary||'auto'} · Restarts: ${tun.restarts||0}`);
 
   const pi = document.getElementById('projectInput');
   if (document.activeElement !== pi) pi.value = st.project_root || '';
@@ -380,8 +332,6 @@ function renderLogs(){
 
 function tog(id){openIds.has(id)?openIds.delete(id):openIds.add(id);document.getElementById('a-'+id)?.classList.toggle('open');}
 async function loadState(){Object.assign(S, await api('/api/state')); render();}
-async function switchConnectivity(m){S.settings.connectivity_mode=m;render();if(m==='cloudflare'){try{const d=await api('/api/connectivity',{connectivity_mode:'cloudflare'});S.settings=d.settings;S.ddns=d.ddns;S.openwrt=d.openwrt;render();toast('Switched to Cloudflare Tunnel');}catch(e){toast(e.message);}}}
-async function saveDDNS(){try{const d=await api('/api/connectivity',{connectivity_mode:'ddns',ddns:{hostname:document.getElementById('ddnsHost').value.trim(),provider:document.getElementById('ddnsProv').value,listen_port:parseInt(document.getElementById('ddnsPort').value||'8443',10),tls_mode:document.getElementById('ddnsTLS').value},openwrt:{enabled:document.getElementById('owrtEnabled').checked,host:document.getElementById('owrtHost').value.trim(),port:22,user:document.getElementById('owrtUser').value.trim(),password:document.getElementById('owrtPass').value,insecure_host_key:document.getElementById('owrtInsecure').checked}});S.settings=d.settings;S.ddns=d.ddns;S.openwrt=d.openwrt;render();toast('Direct DDNS applied');}catch(e){toast(e.message);}}
 async function setMode(m){try{S.settings=(await api('/api/mode',{mode:m})).settings;render();toast('Mode: '+m);}catch(e){toast(e.message);}}
 async function setJail(v){try{S.settings=(await api('/api/settings',{folder_jail:v})).settings;render();}catch(e){toast(e.message);}}
 async function setLogLevel(v){try{S.settings=(await api('/api/settings',{log_level:v})).settings;toast('Log level: '+v);}catch(e){toast(e.message);}}
@@ -402,7 +352,6 @@ function connectSSE(){
   es.onerror = ()=>{st.textContent='Reconnecting...';};
   es.addEventListener('state', ()=>loadState());
   es.addEventListener('tunnel_changed', ()=>loadState());
-  es.addEventListener('ddns_changed', e=>{const d=JSON.parse(e.data);if(d.ddns)S.ddns=d.ddns;if(d.openwrt)S.openwrt=d.openwrt;render();});
   es.addEventListener('execs_changed', ()=>loadState());
   es.addEventListener('clients_changed', e=>{S.clients=JSON.parse(e.data);renderClientsAndTools();});
   es.addEventListener('tool_metrics_changed', e=>{S.tool_metrics=JSON.parse(e.data);renderClientsAndTools();});

@@ -23,55 +23,9 @@ const (
 	ModeReadOnly   PermissionMode = "readonly"
 )
 
-type ConnectivityMode string
-
-const (
-	ConnectivityCloudflare ConnectivityMode = "cloudflare"
-	ConnectivityDDNS       ConnectivityMode = "ddns"
-)
-
-func ParseConnectivity(raw string) (ConnectivityMode, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "cloudflare", "cf", "tunnel":
-		return ConnectivityCloudflare, nil
-	case "ddns", "direct":
-		return ConnectivityDDNS, nil
-	default:
-		return "", fmt.Errorf("invalid connectivity mode %q (use cloudflare or ddns)", raw)
-	}
-}
-
-type DDNSConfig struct {
-	Hostname         string `json:"hostname"`
-	Provider         string `json:"provider"` // external | dynu | duckdns | cloudflare | dyndns2 | custom
-	Username         string `json:"username,omitempty"`
-	Password         string `json:"password,omitempty"`
-	Token            string `json:"token,omitempty"`
-	CustomURL        string `json:"custom_url,omitempty"`
-	ListenPort       int    `json:"listen_port"`
-	TLSMode          string `json:"tls_mode"` // autocert | custom
-	CertFile         string `json:"cert_file,omitempty"`
-	KeyFile          string `json:"key_file,omitempty"`
-	CheckIntervalSec int    `json:"check_interval_sec"`
-}
-
-type OpenWrtConfig struct {
-	Enabled         bool   `json:"enabled"`
-	Host            string `json:"host"`
-	Port            int    `json:"port"`
-	User            string `json:"user"`
-	Password        string `json:"password,omitempty"`
-	KeyPath         string `json:"key_path,omitempty"`
-	ExternalPort    int    `json:"external_port,omitempty"`
-	InsecureHostKey bool   `json:"insecure_host_key,omitempty"`
-}
-
 const (
 	defaultCacheMB            = 64
 	defaultMaxConcurrency     = 8
-	defaultDDNSPort           = 8443
-	defaultDDNSIntervalSec    = 60
-	defaultOpenWrtPort        = 22
 	defaultMaxFileSizeBytes   = int64(10 * 1024 * 1024)
 	defaultMaxOutputChars     = 40_000
 	defaultApprovalTimeoutSec = 120
@@ -80,40 +34,33 @@ const (
 )
 
 type Settings struct {
-	Mode               PermissionMode   `json:"mode"`
-	ConnectivityMode   ConnectivityMode `json:"connectivity_mode"`
-	ProjectRoot        string           `json:"project_root"`
-	RecentProjects     []string         `json:"recent_projects"`
-	FolderJail         bool             `json:"folder_jail"`
-	CacheMB            int              `json:"cache_mb"`
-	MaxConcurrency     int              `json:"max_concurrency"`
-	MaxFileSizeBytes   int64            `json:"max_file_size_bytes"`
-	MaxOutputChars     int              `json:"max_output_chars"`
-	ApprovalTimeoutSec int              `json:"approval_timeout_sec"`
-	LogLevel           string           `json:"log_level"`
-	CFToken            string           `json:"cf_token,omitempty"`
-	CFBin              string           `json:"cf_bin,omitempty"`
-	DDNS               DDNSConfig       `json:"ddns"`
-	OpenWrt            OpenWrtConfig    `json:"openwrt"`
-	Safety             safety.Policy    `json:"safety"`
+	Mode               PermissionMode `json:"mode"`
+	ProjectRoot        string         `json:"project_root"`
+	RecentProjects     []string       `json:"recent_projects"`
+	FolderJail         bool           `json:"folder_jail"`
+	CacheMB            int            `json:"cache_mb"`
+	MaxConcurrency     int            `json:"max_concurrency"`
+	MaxFileSizeBytes   int64          `json:"max_file_size_bytes"`
+	MaxOutputChars     int            `json:"max_output_chars"`
+	ApprovalTimeoutSec int            `json:"approval_timeout_sec"`
+	LogLevel           string         `json:"log_level"`
+	CFToken            string         `json:"cf_token,omitempty"`
+	CFBin              string         `json:"cf_bin,omitempty"`
+	Safety             safety.Policy  `json:"safety"`
 }
 
 type LoadOptions struct {
-	ConfigPath       string
-	ProjectDir       string
-	ModeOverride     string
-	ConnectivityMode string
-	DDNSHost         string
-	DDNSPort         int
-	TokenOverride    string
-	RotateToken      bool
-	FolderJail       *bool
-	CacheMB          int
-	MaxConcurrency   int
-	MaxOutChars      int
-	LogLevel         string
-	CFToken          string
-	CFBin            string
+	ProjectDir     string
+	ModeOverride   string
+	TokenOverride  string
+	RotateToken    bool
+	FolderJail     *bool
+	CacheMB        int
+	MaxConcurrency int
+	MaxOutChars    int
+	LogLevel       string
+	CFToken        string
+	CFBin          string
 }
 
 type Store struct {
@@ -174,7 +121,6 @@ func Load(opts LoadOptions) (*Store, error) {
 		tokFile: filepath.Join(homeDir, "token"),
 		settings: Settings{
 			Mode:               ModeYOLO,
-			ConnectivityMode:   ConnectivityCloudflare,
 			FolderJail:         false,
 			CacheMB:            defaultCacheMB,
 			MaxConcurrency:     defaultMaxConcurrency,
@@ -182,22 +128,10 @@ func Load(opts LoadOptions) (*Store, error) {
 			MaxOutputChars:     defaultMaxOutputChars,
 			ApprovalTimeoutSec: defaultApprovalTimeoutSec,
 			LogLevel:           "info",
-			DDNS: DDNSConfig{
-				Provider:         "external",
-				ListenPort:       defaultDDNSPort,
-				TLSMode:          "autocert",
-				CheckIntervalSec: defaultDDNSIntervalSec,
-			},
-			OpenWrt: OpenWrtConfig{
-				Host: "192.168.1.1",
-				Port: defaultOpenWrtPort,
-				User: "root",
-			},
-			Safety: safety.DefaultPolicy(),
+			Safety:             safety.DefaultPolicy(),
 		},
 	}
 	s.loadPersisted()
-	s.ensureAndLoadINI(opts.ConfigPath)
 	if err := s.applyOverrides(opts); err != nil {
 		return nil, err
 	}
@@ -260,19 +194,6 @@ func (s *Store) applyPersistedLimits(loaded Settings) {
 	}
 	s.settings.CFToken = loaded.CFToken
 	s.settings.CFBin = loaded.CFBin
-	s.applyPersistedNetwork(loaded)
-}
-
-func (s *Store) applyPersistedNetwork(loaded Settings) {
-	if c, err := ParseConnectivity(string(loaded.ConnectivityMode)); err == nil && loaded.ConnectivityMode != "" {
-		s.settings.ConnectivityMode = c
-	}
-	if loaded.DDNS.Hostname != "" {
-		mergeDDNSConfig(&s.settings.DDNS, loaded.DDNS)
-	}
-	if loaded.OpenWrt.Host != "" {
-		mergeOpenWrtConfig(&s.settings.OpenWrt, loaded.OpenWrt)
-	}
 }
 
 func (s *Store) applyOverrides(opts LoadOptions) error {
@@ -312,45 +233,6 @@ func (s *Store) applyTunnelOverrides(opts LoadOptions) {
 	if opts.CFBin != "" {
 		s.settings.CFBin = opts.CFBin
 	}
-	if opts.ConnectivityMode != "" {
-		if c, err := ParseConnectivity(opts.ConnectivityMode); err == nil {
-			s.settings.ConnectivityMode = c
-		}
-	}
-	if opts.DDNSHost != "" {
-		s.settings.DDNS.Hostname = strings.TrimSpace(opts.DDNSHost)
-	}
-	if opts.DDNSPort > 0 {
-		s.settings.DDNS.ListenPort = opts.DDNSPort
-	}
-	s.applyNetEnvOverrides()
-}
-
-func (s *Store) applyNetEnvOverrides() {
-	if v := os.Getenv("WEB2PC_CONNECTIVITY"); v != "" {
-		if c, err := ParseConnectivity(v); err == nil {
-			s.settings.ConnectivityMode = c
-		}
-	}
-	strMap := []struct {
-		key string
-		dst *string
-	}{
-		{"WEB2PC_DDNS_HOST", &s.settings.DDNS.Hostname},
-		{"WEB2PC_DDNS_PROVIDER", &s.settings.DDNS.Provider},
-		{"WEB2PC_DDNS_USER", &s.settings.DDNS.Username},
-		{"WEB2PC_DDNS_PASS", &s.settings.DDNS.Password},
-		{"WEB2PC_DDNS_TOKEN", &s.settings.DDNS.Token},
-		{"WEB2PC_ROUTER_HOST", &s.settings.OpenWrt.Host},
-		{"WEB2PC_ROUTER_USER", &s.settings.OpenWrt.User},
-		{"WEB2PC_ROUTER_PASS", &s.settings.OpenWrt.Password},
-		{"WEB2PC_ROUTER_KEY", &s.settings.OpenWrt.KeyPath},
-	}
-	for _, m := range strMap {
-		if v := strings.TrimSpace(os.Getenv(m.key)); v != "" {
-			*m.dst = v
-		}
-	}
 }
 
 func (s *Store) initToken(rotate bool, override string) error {
@@ -383,79 +265,13 @@ func (s *Store) Get() Settings {
 	return s.snapshotLocked()
 }
 
-// Redacted returns a UI-safe Settings copy without exposing secrets.
+// Redacted returns a UI-safe Settings copy without exposing CFToken.
 func (s *Store) Redacted() Settings {
 	cp := s.Get()
 	if cp.CFToken != "" {
 		cp.CFToken = "[configured]"
 	}
-	if cp.DDNS.Password != "" {
-		cp.DDNS.Password = "[configured]"
-	}
-	if cp.DDNS.Token != "" {
-		cp.DDNS.Token = "[configured]"
-	}
-	if cp.OpenWrt.Password != "" {
-		cp.OpenWrt.Password = "[configured]"
-	}
 	return cp
-}
-
-func (s *Store) SetConnectivity(mode ConnectivityMode, ddnsCfg *DDNSConfig, owrtCfg *OpenWrtConfig) error {
-	m, err := ParseConnectivity(string(mode))
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.settings.ConnectivityMode = m
-	if ddnsCfg != nil {
-		mergeDDNSConfig(&s.settings.DDNS, *ddnsCfg)
-	}
-	if owrtCfg != nil {
-		mergeOpenWrtConfig(&s.settings.OpenWrt, *owrtCfg)
-	}
-	snap := s.snapshotLocked()
-	s.mu.Unlock()
-	s.persistAndNotify(snap)
-	return nil
-}
-
-func mergeDDNSConfig(dst *DDNSConfig, in DDNSConfig) {
-	if in.Password == "" || in.Password == "[configured]" {
-		in.Password = dst.Password
-	}
-	if in.Token == "" || in.Token == "[configured]" {
-		in.Token = dst.Token
-	}
-	if in.Provider == "" {
-		in.Provider = "external"
-	}
-	if in.ListenPort <= 0 {
-		in.ListenPort = defaultDDNSPort
-	}
-	if in.TLSMode == "" {
-		in.TLSMode = "autocert"
-	}
-	if in.CheckIntervalSec <= 0 {
-		in.CheckIntervalSec = defaultDDNSIntervalSec
-	}
-	*dst = in
-}
-
-func mergeOpenWrtConfig(dst *OpenWrtConfig, in OpenWrtConfig) {
-	if in.Password == "" || in.Password == "[configured]" {
-		in.Password = dst.Password
-	}
-	if in.Host == "" {
-		in.Host = "192.168.1.1"
-	}
-	if in.Port <= 0 {
-		in.Port = defaultOpenWrtPort
-	}
-	if in.User == "" {
-		in.User = "root"
-	}
-	*dst = in
 }
 
 func (s *Store) SetOnChange(fn func(Settings)) {

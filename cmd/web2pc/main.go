@@ -17,12 +17,10 @@ import (
 	"web2pc/internal/auth"
 	"web2pc/internal/cache"
 	"web2pc/internal/config"
-	"web2pc/internal/ddns"
 	"web2pc/internal/execx"
 	"web2pc/internal/fsops"
 	"web2pc/internal/gate"
 	"web2pc/internal/mcpserver"
-	"web2pc/internal/openwrt"
 	"web2pc/internal/safety"
 	"web2pc/internal/sysinfo"
 	"web2pc/internal/telemetry"
@@ -31,12 +29,8 @@ import (
 )
 
 type cliFlags struct {
-	configPath     string
 	port           int
 	mode           string
-	connectivity   string
-	ddnsHost       string
-	ddnsPort       int
 	jail           bool
 	cfToken        string
 	cfBin          string
@@ -54,12 +48,8 @@ type cliFlags struct {
 
 func parseFlags() (cliFlags, string) {
 	var f cliFlags
-	flag.StringVar(&f.configPath, "config", os.Getenv("WEB2PC_CONFIG"), "optional path to config.ini")
 	flag.IntVar(&f.port, "port", 9494, "internal loopback origin/WebUI port (127.0.0.1)")
 	flag.StringVar(&f.mode, "mode", "", "execution mode: yolo (default), permission, or readonly")
-	flag.StringVar(&f.connectivity, "connectivity", "", "connectivity mode: cloudflare (default) or ddns")
-	flag.StringVar(&f.ddnsHost, "ddns-host", os.Getenv("WEB2PC_DDNS_HOST"), "DDNS hostname for direct connectivity")
-	flag.IntVar(&f.ddnsPort, "ddns-port", 0, "HTTPS listen port for direct DDNS mode (default 8443)")
 	flag.BoolVar(&f.jail, "jail", false, "restrict file tools inside project folder")
 	flag.StringVar(&f.cfToken, "cf-token", os.Getenv("WEB2PC_CF_TOKEN"), "optional Cloudflare Named Tunnel token")
 	flag.StringVar(&f.cfBin, "cf-bin", os.Getenv("WEB2PC_CF_BIN"), "optional custom path to cloudflared binary")
@@ -90,13 +80,9 @@ func main() {
 		jailPtr = &v
 	}
 	store, err := config.Load(config.LoadOptions{
-		ConfigPath:       f.configPath,
-		ProjectDir:       proj,
-		ModeOverride:     f.mode,
-		ConnectivityMode: f.connectivity,
-		DDNSHost:         f.ddnsHost,
-		DDNSPort:         f.ddnsPort,
-		TokenOverride:    f.token,
+		ProjectDir:    proj,
+		ModeOverride:  f.mode,
+		TokenOverride: f.token,
 		RotateToken:   f.rotateToken,
 		FolderJail:    jailPtr,
 		CacheMB:        f.cacheMB,
@@ -166,16 +152,6 @@ func runServer(f cliFlags, store *config.Store, hub *telemetry.Hub, ln net.Liste
 	sysCol := sysinfo.NewCollector()
 	mcpSrv := mcpserver.New(store, hub, wsCache, fsSvc, execMgr, gateMgr, authMgr, safetyEval, sysCol)
 	uiSrv = webui.NewServer(port, store, hub, wsCache, gateMgr, execMgr, tunMgr, authMgr, mcpSrv, safetyEval, sysCol)
-	owrtMgr := openwrt.NewManager()
-	ddnsMgr := ddns.NewManager(store.HomeDir(), owrtMgr, uiSrv.PublicMCPHandler(), func(ds ddns.State) {
-		if ds.PublicURL != "" {
-			hub.Log(telemetry.LevelInfo, "NET", "DDNS MCP URL: %s (stack=%s dns=%s)", ds.PublicURL, ds.StackMode, ds.DNSStatus)
-		} else if ds.Error != "" {
-			hub.Log(telemetry.LevelWarn, "NET", "DDNS %s: %s", ds.Status, ds.Error)
-		}
-		hub.Broadcast(telemetry.Event{Type: "ddns_changed", Data: map[string]any{"ddns": ds, "openwrt": owrtMgr.Status()}})
-	})
-	uiSrv.SetConnectivityManagers(ddnsMgr, owrtMgr)
 
 	httpSrv := &http.Server{Handler: uiSrv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -187,11 +163,7 @@ func runServer(f cliFlags, store *config.Store, hub *telemetry.Hub, ln net.Liste
 		}
 	}()
 
-	if st.ConnectivityMode == config.ConnectivityDDNS {
-		ddnsMgr.StartAsync(st.DDNS, st.OpenWrt, store.Token())
-	} else {
-		tunMgr.StartAsync()
-	}
+	tunMgr.StartAsync()
 	dashURL := fmt.Sprintf("http://127.0.0.1:%d/", port)
 	hub.Log(telemetry.LevelInfo, "SYS", "web2pc v%s (%s/%s) mode=%s jail=%v cache=%dMB",
 		mcpserver.ServerVersion, runtime.GOOS, runtime.GOARCH, st.Mode, st.FolderJail, st.CacheMB)
@@ -214,7 +186,6 @@ func runServer(f cliFlags, store *config.Store, hub *telemetry.Hub, ln net.Liste
 
 	hub.Log(telemetry.LevelInfo, "SYS", "Shutting down...")
 	tunMgr.Stop()
-	ddnsMgr.Stop(context.Background(), store.Get().OpenWrt)
 	execMgr.StopAll()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
