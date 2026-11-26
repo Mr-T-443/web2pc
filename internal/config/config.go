@@ -25,6 +25,7 @@ const (
 
 const (
 	defaultCacheMB            = 64
+	defaultMaxConcurrency     = 8
 	defaultMaxFileSizeBytes   = int64(10 * 1024 * 1024)
 	defaultMaxOutputChars     = 40_000
 	defaultApprovalTimeoutSec = 120
@@ -38,6 +39,7 @@ type Settings struct {
 	RecentProjects     []string       `json:"recent_projects"`
 	FolderJail         bool           `json:"folder_jail"`
 	CacheMB            int            `json:"cache_mb"`
+	MaxConcurrency     int            `json:"max_concurrency"`
 	MaxFileSizeBytes   int64          `json:"max_file_size_bytes"`
 	MaxOutputChars     int            `json:"max_output_chars"`
 	ApprovalTimeoutSec int            `json:"approval_timeout_sec"`
@@ -48,16 +50,17 @@ type Settings struct {
 }
 
 type LoadOptions struct {
-	ProjectDir    string
-	ModeOverride  string
-	TokenOverride string
-	RotateToken   bool
-	FolderJail    *bool
-	CacheMB       int
-	MaxOutChars   int
-	LogLevel      string
-	CFToken       string
-	CFBin         string
+	ProjectDir     string
+	ModeOverride   string
+	TokenOverride  string
+	RotateToken    bool
+	FolderJail     *bool
+	CacheMB        int
+	MaxConcurrency int
+	MaxOutChars    int
+	LogLevel       string
+	CFToken        string
+	CFBin          string
 }
 
 type Store struct {
@@ -120,6 +123,7 @@ func Load(opts LoadOptions) (*Store, error) {
 			Mode:               ModeYOLO,
 			FolderJail:         false,
 			CacheMB:            defaultCacheMB,
+			MaxConcurrency:     defaultMaxConcurrency,
 			MaxFileSizeBytes:   defaultMaxFileSizeBytes,
 			MaxOutputChars:     defaultMaxOutputChars,
 			ApprovalTimeoutSec: defaultApprovalTimeoutSec,
@@ -173,6 +177,9 @@ func (s *Store) applyPersistedLimits(loaded Settings) {
 	if loaded.CacheMB > 0 {
 		s.settings.CacheMB = loaded.CacheMB
 	}
+	if loaded.MaxConcurrency > 0 {
+		s.settings.MaxConcurrency = max(1, min(loaded.MaxConcurrency, 32))
+	}
 	if loaded.MaxFileSizeBytes > 0 {
 		s.settings.MaxFileSizeBytes = loaded.MaxFileSizeBytes
 	}
@@ -203,6 +210,9 @@ func (s *Store) applyOverrides(opts LoadOptions) error {
 	if opts.CacheMB > 0 {
 		s.settings.CacheMB = opts.CacheMB
 	}
+	if opts.MaxConcurrency > 0 {
+		s.settings.MaxConcurrency = max(1, min(opts.MaxConcurrency, 32))
+	}
 	if opts.MaxOutChars > 0 {
 		s.settings.MaxOutputChars = opts.MaxOutChars
 	}
@@ -212,13 +222,17 @@ func (s *Store) applyOverrides(opts LoadOptions) error {
 		}
 		s.settings.LogLevel = strings.ToLower(opts.LogLevel)
 	}
+	s.applyTunnelOverrides(opts)
+	return nil
+}
+
+func (s *Store) applyTunnelOverrides(opts LoadOptions) {
 	if opts.CFToken != "" {
 		s.settings.CFToken = opts.CFToken
 	}
 	if opts.CFBin != "" {
 		s.settings.CFBin = opts.CFBin
 	}
-	return nil
 }
 
 func (s *Store) initToken(rotate bool, override string) error {

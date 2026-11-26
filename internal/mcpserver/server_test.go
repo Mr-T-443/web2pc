@@ -66,14 +66,14 @@ func TestStreamableHTTPInitializeToolsAndExec(t *testing.T) {
 		t.Fatalf("initialize error: %+v", initResp)
 	}
 	instr, _ := initResp["result"].(map[string]any)["instructions"].(string)
-	if !strings.Contains(instr, "YOLO mode") || !strings.Contains(instr, "Do not ask for additional user permission") {
-		t.Fatalf("expected explicit YOLO authorization in initialize instructions, got %q", instr)
+	if !strings.Contains(instr, "YOLO mode") || !strings.Contains(instr, "Do not ask for additional user permission") || !strings.Contains(instr, "NEVER paste source files") {
+		t.Fatalf("expected explicit YOLO + anti-code-dump authorization in initialize instructions, got %q", instr)
 	}
 
 	listResp := rpcPost(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
 	tools := listResp["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 5 {
-		t.Fatalf("expected 5 tools, got %d", len(tools))
+	if len(tools) != 6 {
+		t.Fatalf("expected 6 tools, got %d", len(tools))
 	}
 
 	// Direct execution in YOLO default mode: first call injects HostTime + HostSys + Mode banner
@@ -125,5 +125,54 @@ func TestHostContextAndSafetyHook(t *testing.T) {
 	blkTxt := blkResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if blkResp["result"].(map[string]any)["isError"] != true || !strings.Contains(blkTxt, "safety hook") {
 		t.Fatalf("expected safety hook block in YOLO mode, got %+v", blkResp)
+	}
+}
+
+func TestParallelToolsAndBatchDAG(t *testing.T) {
+	srv, _ := newTestMCPServer(t)
+
+	// 1. Parallel write(files=[...])
+	wr := rpcPost(t, srv, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write","arguments":{"files":[{"path":"a.txt","content":"alpha"},{"path":"b.txt","content":"beta"}]}}}`)
+	wrTxt := wr["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(wrTxt, "[OK]  a.txt") || !strings.Contains(wrTxt, "[OK]  b.txt") {
+		t.Fatalf("expected parallel write success, got %q", wrTxt)
+	}
+
+	// 2. Parallel read(paths=[...]) twice -> second call hits cache
+	_ = rpcPost(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"paths":["a.txt","b.txt"]}}}`)
+	rd := rpcPost(t, srv, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"paths":["a.txt","b.txt"]}}}`)
+	rdTxt := rd["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(rdTxt, "alpha") || !strings.Contains(rdTxt, "beta") {
+		t.Fatalf("expected parallel read contents, got %q", rdTxt)
+	}
+	if srv.cache.Stats().Hits == 0 {
+		t.Fatalf("expected cache hits after second parallel read, got %+v", srv.cache.Stats())
+	}
+
+	// 3. Parallel exec(cmds=[...]) & DAG batch(steps=[...])
+	ex := rpcPost(t, srv, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"exec","arguments":{"cmds":["echo c1","echo c2"]}}}`)
+	exTxt := ex["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(exTxt, "c1") || !strings.Contains(exTxt, "c2") {
+		t.Fatalf("expected parallel exec outputs, got %q", exTxt)
+	}
+	dag := rpcPost(t, srv, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"batch","arguments":{"steps":[{"id":"w","tool":"write","args":{"path":"dag.txt","content":"dag-ok"}},{"id":"r","tool":"read","args":{"path":"dag.txt"},"depends_on":["w"]}]}}}`)
+	dagTxt := dag["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(dagTxt, "[OK] w") || !strings.Contains(dagTxt, "[OK] r") {
+		t.Fatalf("expected DAG batch output, got %q", dagTxt)
+	}
+}
+
+func TestClientEphemeralPortDedup(t *testing.T) {
+	srv, _ := newTestMCPServer(t)
+	for i := range 3 {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":10,"method":"tools/list","params":{}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.RemoteAddr = "127.0.0.1:" + string(rune('5'+i)) + "0001"
+		rec := httptest.NewRecorder()
+		srv.HandleHTTPMCP(rec, req)
+	}
+	if len(srv.hub.ListClients()) > 2 {
+		t.Fatalf("expected deduplicated clients, got %d", len(srv.hub.ListClients()))
 	}
 }

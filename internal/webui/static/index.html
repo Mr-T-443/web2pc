@@ -237,10 +237,7 @@ function render(){
   document.getElementById('recentList').innerHTML = (st.recent_projects||[]).slice(0,5).map(p =>
     `<button class="recent-btn ${p===st.project_root?'cur':''}" onclick='setProject(${JSON.stringify(p)})'>${esc(p)}</button>`).join('');
 
-  const hi = S.host_info || {}; const hs = hi.static || {};
-  document.getElementById('hostMeta').textContent = hs.os ? `${hs.platform||hs.os} ${hs.platform_version||''} (${hs.arch}) · CPU: ${hs.cpu_model||hs.arch} (${hs.cores||0}c/${hs.threads||0}t, ${Math.round(hi.cpu_pct||0)}%) · RAM: ${hi.mem_avail_mb||0}/${hi.mem_total_mb||0} MB · Up: ${hi.uptime_sec||0}s` : 'Loading...';
-  const gs = S.stats || {};
-  document.getElementById('hdrStats').textContent = `Calls: ${gs.total_calls||0} | Errors: ${gs.total_errors||0} | Safety Blocks: ${gs.safety_blocks||0} | Uptime: ${gs.uptime_sec||0}s`;
+  renderLiveHeader();
   const sf = S.safety_events || [];
   document.getElementById('safetyList').innerHTML = sf.length ? sf.slice(0,15).map(e =>
     `<div style="padding:4px 0;border-bottom:1px solid var(--border);font-size:0.78rem;"><span class="muted">${esc(e.ts)}</span> <span class="pill ${e.action==='block'?'err':'warn'}">${esc(e.action)}</span> <strong>${esc(e.tool)}</strong> (${esc(e.rule_id)}) — ${esc(e.reason)}</div>`
@@ -250,6 +247,13 @@ function render(){
   renderPendingAndExecs();
   drawAudit();
   renderLogs();
+}
+
+function renderLiveHeader(){
+  const hi = S.host_info || {}; const hs = hi.static || {};
+  document.getElementById('hostMeta').textContent = hs.os ? `${hs.platform||hs.os} ${hs.platform_version||''} (${hs.arch}) · CPU: ${hs.cpu_model||hs.arch} (${hs.cores||0}c/${hs.threads||0}t, ${Math.round(hi.cpu_pct||0)}%) · RAM: ${hi.mem_avail_mb||0}/${hi.mem_total_mb||0} MB · Up: ${hi.uptime_sec||0}s` : 'Loading...';
+  const gs = S.stats || {};
+  document.getElementById('hdrStats').textContent = `Calls: ${gs.total_calls||0} | Errors: ${gs.total_errors||0} | Safety Blocks: ${gs.safety_blocks||0} | Uptime: ${gs.uptime_sec||0}s`;
 }
 
 function renderCache(){
@@ -349,8 +353,17 @@ function connectSSE(){
   es.addEventListener('tunnel_changed', ()=>loadState());
   es.addEventListener('execs_changed', ()=>loadState());
   es.addEventListener('clients_changed', e=>{S.clients=JSON.parse(e.data);renderClientsAndTools();});
+  es.addEventListener('tool_metrics_changed', e=>{S.tool_metrics=JSON.parse(e.data);renderClientsAndTools();});
   es.addEventListener('cache_changed', e=>{S.cache=JSON.parse(e.data);renderCache();});
-  es.addEventListener('stats', e=>{S.stats=JSON.parse(e.data);render();});
+  es.addEventListener('stats', e=>{S.stats=JSON.parse(e.data);renderLiveHeader();});
+  es.addEventListener('live_tick', e=>{
+    const d=JSON.parse(e.data);
+    if(d.host_info)S.host_info=d.host_info;
+    if(d.stats)S.stats=d.stats;
+    if(d.cache)S.cache=d.cache;
+    if(typeof d.sessions==='number')S.sessions=d.sessions;
+    renderLiveHeader();renderCache();renderClientsAndTools();
+  });
   es.addEventListener('pending_added', e=>{const r=JSON.parse(e.data);S.pending=[...S.pending.filter(x=>x.id!==r.id),r];renderPendingAndExecs();});
   es.addEventListener('pending_resolved', e=>{const{id}=JSON.parse(e.data);S.pending=S.pending.filter(x=>x.id!==id);renderPendingAndExecs();});
   es.addEventListener('audit_added', e=>{const a=JSON.parse(e.data);S.audit=[a,...S.audit.filter(x=>x.id!==a.id)].slice(0,300);drawAudit();});

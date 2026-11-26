@@ -245,6 +245,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	defer unsub()
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
+	liveTicker := time.NewTicker(2 * time.Second)
+	defer liveTicker.Stop()
 
 	fmt.Fprintf(w, "event: connected\ndata: {}\n\n")
 	flusher.Flush()
@@ -256,18 +258,33 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-keepalive.C:
 			fmt.Fprintf(w, ": ping\n\n")
 			flusher.Flush()
+		case <-liveTicker.C:
+			s.writeSSEEvent(w, flusher, "live_tick", s.liveSnapshot())
 		case ev, open := <-ch:
 			if !open {
 				return
 			}
-			b, err := json.Marshal(ev.Data)
-			if err != nil {
-				continue
-			}
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, b)
-			flusher.Flush()
+			s.writeSSEEvent(w, flusher, ev.Type, ev.Data)
 		}
 	}
+}
+
+func (s *Server) liveSnapshot() map[string]any {
+	return map[string]any{
+		"host_info": s.sys.Snapshot(),
+		"stats":     s.hub.Stats(),
+		"cache":     s.cache.Stats(),
+		"sessions":  s.mcp.ActiveSessions(),
+	}
+}
+
+func (s *Server) writeSSEEvent(w http.ResponseWriter, flusher http.Flusher, evType string, data any) {
+	b, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evType, b)
+	flusher.Flush()
 }
 
 func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +342,10 @@ func (s *Server) handleSetProject(w http.ResponseWriter, r *http.Request) {
 	}
 	root := s.store.Get().ProjectRoot
 	_ = s.cache.StartWatcher(root)
-	go s.cache.RefreshAll(root, true)
+	go func() {
+		s.cache.RefreshAll(root, true)
+		s.hub.Broadcast(telemetry.Event{Type: "cache_changed", Data: s.cache.Stats()})
+	}()
 	s.hub.Log(telemetry.LevelInfo, "SYS", "Workspace switched -> %s", root)
 	writeJSON(w, http.StatusOK, map[string]any{"settings": s.store.Redacted()})
 }
@@ -350,7 +370,10 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	root := s.store.Get().ProjectRoot
 	_ = s.cache.StartWatcher(root)
-	go s.cache.RefreshAll(root, true)
+	go func() {
+		s.cache.RefreshAll(root, true)
+		s.hub.Broadcast(telemetry.Event{Type: "cache_changed", Data: s.cache.Stats()})
+	}()
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "settings": s.store.Redacted()})
 }
 

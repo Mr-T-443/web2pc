@@ -330,6 +330,7 @@ func (h *Hub) UpdateAudit(id string, mutate func(*AuditEntry)) {
 	}
 	h.Broadcast(Event{Type: "audit_updated", Data: updated})
 	h.Broadcast(Event{Type: "stats", Data: h.Stats()})
+	h.Broadcast(Event{Type: "tool_metrics_changed", Data: h.ListToolMetrics()})
 }
 
 func (h *Hub) ClearAudit() {

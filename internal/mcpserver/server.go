@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"web2pc/internal/fsops"
 	"web2pc/internal/gate"
 	"web2pc/internal/safety"
+	"web2pc/internal/scheduler"
 	"web2pc/internal/sysinfo"
 	"web2pc/internal/telemetry"
 
@@ -35,19 +37,21 @@ type ToolDescriptor struct {
 }
 
 type readInput struct {
-	Path     string `json:"path,omitempty" jsonschema:"File, dir, or https:// URL (default '.')"`
-	Start    int    `json:"start,omitempty" jsonschema:"1-based start line"`
-	End      int    `json:"end,omitempty" jsonschema:"1-based end line"`
-	Numbered *bool  `json:"numbered,omitempty" jsonschema:"Prefix line numbers (default true)"`
-	Tree     bool   `json:"tree,omitempty" jsonschema:"Render directory tree"`
-	Depth    int    `json:"depth,omitempty" jsonschema:"Tree max depth (default 4)"`
-	Info     bool   `json:"info,omitempty" jsonschema:"Return metadata & SHA-256"`
-	DiffWith string `json:"diff_with,omitempty" jsonschema:"Compare against file path or HEAD"`
-	Refresh  bool   `json:"refresh,omitempty" jsonschema:"Bypass cache and reload"`
+	Path     string   `json:"path,omitempty" jsonschema:"File, dir, or https:// URL (default '.')"`
+	Paths    []string `json:"paths,omitempty" jsonschema:"Batch read multiple paths concurrently in one call"`
+	Start    int      `json:"start,omitempty" jsonschema:"1-based start line"`
+	End      int      `json:"end,omitempty" jsonschema:"1-based end line"`
+	Numbered *bool    `json:"numbered,omitempty" jsonschema:"Prefix line numbers (default true)"`
+	Tree     bool     `json:"tree,omitempty" jsonschema:"Render directory tree"`
+	Depth    int      `json:"depth,omitempty" jsonschema:"Tree max depth (default 4)"`
+	Info     bool     `json:"info,omitempty" jsonschema:"Return metadata & SHA-256"`
+	DiffWith string   `json:"diff_with,omitempty" jsonschema:"Compare against file path or HEAD"`
+	Refresh  bool     `json:"refresh,omitempty" jsonschema:"Bypass cache and reload"`
 }
 
 type writeInput struct {
-	Path    string           `json:"path" jsonschema:"Target file path"`
+	Path    string           `json:"path,omitempty" jsonschema:"Target file path"`
+	Files   []WriteBatchItem `json:"files,omitempty" jsonschema:"Batch write/edit multiple files concurrently in one call"`
 	Content *string          `json:"content,omitempty" jsonschema:"Full file content (preferred) or line patch text"`
 	Old     string           `json:"old,omitempty" jsonschema:"Exact snippet to replace"`
 	New     *string          `json:"new,omitempty" jsonschema:"Replacement snippet"`
@@ -80,8 +84,9 @@ type manageInput struct {
 }
 
 type execInput struct {
-	Cmd        string `json:"cmd,omitempty" jsonschema:"Shell command to execute"`
-	Action     string `json:"action,omitempty" jsonschema:"run (default) | start | send | read | list | kill"`
+	Cmd        string   `json:"cmd,omitempty" jsonschema:"Shell command to execute"`
+	Cmds       []string `json:"cmds,omitempty" jsonschema:"Batch execute multiple independent shell commands concurrently"`
+	Action     string   `json:"action,omitempty" jsonschema:"run (default) | start | send | read | list | kill"`
 	ID         string `json:"id,omitempty" jsonschema:"Session ID for send/read/kill"`
 	Input      string `json:"input,omitempty" jsonschema:"Stdin input for action=send"`
 	TimeoutSec int    `json:"timeout,omitempty" jsonschema:"Timeout seconds (default 120, max 600)"`
@@ -110,6 +115,7 @@ type Server struct {
 	streamH   http.Handler
 	sseH      http.Handler
 	toolsList []ToolDescriptor
+	pathLock  *scheduler.PathLocker
 
 	sessMu   sync.RWMutex
 	sessions map[string]time.Time
@@ -150,6 +156,7 @@ func New(
 		auth:     authMgr,
 		safety:   eval,
 		sys:      sysCol,
+		pathLock: scheduler.NewPathLocker(),
 		sessions: make(map[string]time.Time),
 		seenSys:  make(map[string]time.Time),
 		seenMode: make(map[string]config.PermissionMode),
@@ -208,7 +215,7 @@ func (s *Server) HandleHTTPMCP(w http.ResponseWriter, r *http.Request) {
 				"service": ServerName,
 				"version": ServerVersion,
 				"mode":    st.Mode,
-				"tools":   []string{"read", "write", "search", "manage", "exec"},
+				"tools":   []string{"read", "write", "search", "manage", "exec", "batch"},
 			})
 			return
 		}
@@ -227,7 +234,11 @@ func (s *Server) HandleLegacySSE(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveWithMeta(w http.ResponseWriter, r *http.Request, transport string, h http.Handler) {
 	remote := r.Header.Get("Cf-Connecting-Ip")
 	if remote == "" {
-		remote = r.RemoteAddr
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+			remote = host
+		} else {
+			remote = r.RemoteAddr
+		}
 	}
 	skey := r.Header.Get("Mcp-Session-Id")
 	if skey == "" {
@@ -286,13 +297,10 @@ func (s *Server) registerTools() {
 	wr := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: false, OpenWorldHint: boolPtr(false)}
 	ex := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: false, OpenWorldHint: boolPtr(true)}
 
-	s.addToolMeta("read", "Read file lines, list directory/tree, inspect info, diff, or fetch https:// URL.", "read")
-	mcp.AddTool(s.sdk, &mcp.Tool{Name: "read", Description: "Read file lines, list dir/tree, inspect info, diff, or fetch https:// URL.", Annotations: ro},
+	s.addToolMeta("read", "Read file(s), list dir/tree, inspect info, diff, or fetch https:// URL.", "read")
+	mcp.AddTool(s.sdk, &mcp.Tool{Name: "read", Description: "Read file(s) (path or paths[]), list dir/tree, inspect info, diff, or fetch https:// URL.", Annotations: ro},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in readInput) (*mcp.CallToolResult, any, error) {
-			p := fsops.ReadParams(in)
-			return s.runTool(ctx, "read", in.Path, in, false, nil, func() (string, bool, error) {
-				return s.fs.Read(ctx, p)
-			})
+			return s.handleRead(ctx, in)
 		})
 
 	s.addToolMeta("search", "Parallel grep/regex content search or filename search across workspace.", "read")
@@ -305,46 +313,43 @@ func (s *Server) registerTools() {
 			})
 		})
 
-	s.addToolMeta("write", "Atomic full-file write, snippet replacement, batch edits, line patch, or append.", "write")
-	mcp.AddTool(s.sdk, &mcp.Tool{Name: "write", Description: "Atomic write (content), snippet replace (old/new or edits), line patch, or append.", Annotations: wr},
+	s.addToolMeta("write", "Atomic full-file write(s), snippet replace, edits, patch, or append.", "write")
+	mcp.AddTool(s.sdk, &mcp.Tool{Name: "write", Description: "Atomic write/edit single (path) or multiple files concurrently (files[]).", Annotations: wr},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in writeInput) (*mcp.CallToolResult, any, error) {
-			p := fsops.WriteParams(in)
-			return s.runTool(ctx, "write", in.Path, in, !in.DryRun,
-				func() (string, string, string, error) { return s.fs.PreviewWrite(p) },
-				func() (string, bool, error) { out, err := s.fs.Write(p); return out, false, err })
+			return s.handleWrite(ctx, in)
 		})
 
 	s.addToolMeta("manage", "Filesystem ops (mkdir, mv, cp, rm), git commands, and workspace pwd/cd.", "write")
 	mcp.AddTool(s.sdk, &mcp.Tool{Name: "manage", Description: "Manage files/dirs (mkdir, mv, cp, rm), git, or workspace (pwd, cd).", Annotations: wr},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in manageInput) (*mcp.CallToolResult, any, error) {
-			p := fsops.ManageParams(in)
-			mut := s.fs.ManageMutating(in.Op)
-			return s.runTool(ctx, "manage", in.Op+" "+in.Path, in, mut,
-				func() (string, string, string, error) { return s.fs.PreviewManage(p) },
-				func() (string, bool, error) { out, err := s.fs.Manage(ctx, p); return out, false, err })
+			return s.handleManage(ctx, in)
 		})
 
-	s.addToolMeta("exec", "Execute shell commands, persistent PTY sessions, or remote SSH commands/shells.", "exec")
-	mcp.AddTool(s.sdk, &mcp.Tool{Name: "exec", Description: "Run shell commands, interactive PTY sessions (start/send/read/list/kill), or SSH.", Annotations: ex},
+	s.addToolMeta("exec", "Execute shell command(s), persistent PTY sessions, or remote SSH.", "exec")
+	mcp.AddTool(s.sdk, &mcp.Tool{Name: "exec", Description: "Run shell command(s) (cmd or cmds[] concurrently), interactive PTY, or SSH.", Annotations: ex},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in execInput) (*mcp.CallToolResult, any, error) {
-			p := execx.ExecParams(in)
-			act := strings.ToLower(strings.TrimSpace(in.Action))
-			mut := act != "read" && act != "list"
-			target := in.Cmd
-			if target == "" {
-				target = act + " " + in.ID
+			return s.handleExec(ctx, in)
+		})
+
+	s.addToolMeta("batch", "Run multi-tool DAG steps concurrently with optional depends_on ordering.", "exec")
+	mcp.AddTool(s.sdk, &mcp.Tool{Name: "batch", Description: "Execute multiple read/write/search/manage/exec steps concurrently with optional depends_on.", Annotations: ex},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in batchInput) (*mcp.CallToolResult, any, error) {
+			return s.handleBatch(ctx, in)
+		})
+}
+
+func (s *Server) handleManage(ctx context.Context, in manageInput) (*mcp.CallToolResult, any, error) {
+	p := fsops.ManageParams(in)
+	mut := s.fs.ManageMutating(in.Op)
+	return s.runTool(ctx, "manage", in.Op+" "+in.Path, in, mut,
+		func() (string, string, string, error) { return s.fs.PreviewManage(p) },
+		func() (string, bool, error) {
+			if mut {
+				unlock := s.pathLock.Lock(s.resolveForSafety(in.Path), s.resolveForSafety(in.Dest))
+				defer unlock()
 			}
-			return s.runTool(ctx, "exec", target, in, mut,
-				func() (string, string, string, error) {
-					return target, "Execute " + target, "$ " + target, nil
-				},
-				func() (string, bool, error) {
-					out, err := s.exec.Execute(ctx, p, s.store.Get().ProjectRoot)
-					if err == nil && mut {
-						s.cache.RefreshAll("", false)
-					}
-					return out, false, err
-				})
+			out, err := s.fs.Manage(ctx, p)
+			return out, false, err
 		})
 }
 
@@ -394,6 +399,7 @@ func (s *Server) runTool(
 	}
 
 	out, cacheHit, err := execFn()
+	s.hub.Broadcast(telemetry.Event{Type: "cache_changed", Data: s.cache.Stats()})
 	if err != nil {
 		s.finishToolError(auditID, "error", err.Error(), "", t0)
 		return errResult(err.Error()), nil, nil
@@ -579,7 +585,7 @@ func (s *Server) buildInstructions() string {
 	st := s.store.Get()
 	rules := s.fs.DetectInstructionFiles()
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Workspace: %s | Mode: %s | Tools: read, write, search, manage, exec.\n", st.ProjectRoot, st.Mode)
+	fmt.Fprintf(&sb, "Workspace: %s | Mode: %s | Tools: read, write, search, manage, exec, batch.\n", st.ProjectRoot, st.Mode)
 	sb.WriteString(modeInstruction(st.Mode))
 	sb.WriteByte('\n')
 	if len(rules) > 0 {
@@ -589,7 +595,7 @@ func (s *Server) buildInstructions() string {
 		sb.WriteString(s.sys.CompactSummary())
 		sb.WriteByte('\n')
 	}
-	sb.WriteString("Use write(path, content=...) for complete file rewrites; use old/new only for small edits. Use exec for shell, PTY, or SSH tasks.")
+	sb.WriteString("AUTONOMOUS WORKFLOW RULES: Write and edit all files directly via MCP tools—NEVER paste source files, patches, or large code blocks into chat for manual copy-pasting. Use read(paths=[]), write(files=[]), exec(cmds=[]), and batch(steps=[]) to run independent operations concurrently and avoid per-turn limits. Always run build/test/audit via exec before reporting completion, and reply only with concise file paths and verified results.")
 	return sb.String()
 }
 

@@ -29,20 +29,21 @@ import (
 )
 
 type cliFlags struct {
-	port        int
-	mode        string
-	jail        bool
-	cfToken     string
-	cfBin       string
-	cacheMB     int
-	logLevel    string
-	logJSON     bool
-	logFile     string
-	token       string
-	rotateToken bool
-	stdio       bool
-	noOpen      bool
-	quiet       bool
+	port           int
+	mode           string
+	jail           bool
+	cfToken        string
+	cfBin          string
+	cacheMB        int
+	maxConcurrency int
+	logLevel       string
+	logJSON        bool
+	logFile        string
+	token          string
+	rotateToken    bool
+	stdio          bool
+	noOpen         bool
+	quiet          bool
 }
 
 func parseFlags() (cliFlags, string) {
@@ -53,6 +54,7 @@ func parseFlags() (cliFlags, string) {
 	flag.StringVar(&f.cfToken, "cf-token", os.Getenv("WEB2PC_CF_TOKEN"), "optional Cloudflare Named Tunnel token")
 	flag.StringVar(&f.cfBin, "cf-bin", os.Getenv("WEB2PC_CF_BIN"), "optional custom path to cloudflared binary")
 	flag.IntVar(&f.cacheMB, "cache-mb", 64, "workspace cache memory cap in MB")
+	flag.IntVar(&f.maxConcurrency, "max-concurrency", 0, "max concurrent parallel tasks (default 8, range 1-32)")
 	flag.StringVar(&f.logLevel, "log-level", "", "log level: trace, debug, info, warn, error")
 	flag.BoolVar(&f.logJSON, "log-json", false, "emit JSON log lines")
 	flag.StringVar(&f.logFile, "log-file", "", "optional log file path")
@@ -83,8 +85,9 @@ func main() {
 		TokenOverride: f.token,
 		RotateToken:   f.rotateToken,
 		FolderJail:    jailPtr,
-		CacheMB:       f.cacheMB,
-		LogLevel:      f.logLevel,
+		CacheMB:        f.cacheMB,
+		MaxConcurrency: f.maxConcurrency,
+		LogLevel:       f.logLevel,
 		CFToken:       f.cfToken,
 		CFBin:         f.cfBin,
 	})
