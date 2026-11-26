@@ -1,0 +1,52 @@
+# Web2PC Complete Configuration Template
+# Copy to ./config.ini (in app folder) or ~/.web2pc/config.ini, or pass -config <path>.
+# Environment variables (WEB2PC_*) and CLI flags override values set here.
+
+[server]
+# Execution mode: yolo | permission | readonly
+mode = yolo
+# Connectivity mode: cloudflare | ddns
+connectivity_mode = cloudflare
+# Optional default workspace path (leave empty to use launch directory)
+project_root =
+folder_jail = false
+cache_mb = 64
+max_concurrency = 8
+max_output_chars = 40000
+approval_timeout_sec = 120
+# log_level: trace | debug | info | warn | error
+log_level = info
+
+[cloudflare]
+# Leave empty for Quick Tunnel (*.trycloudflare.com), or set Named Tunnel token
+cf_token =
+cf_bin =
+
+[ddns]
+# Used when connectivity_mode = ddns
+hostname = pbt-gameserver.freeddns.org
+# provider: external (router-managed) | dynu | duckdns | dyndns2 | custom
+provider = external
+username =
+password =
+token =
+custom_url =
+# HTTPS listen port (443 recommended for Let's Encrypt autocert; 8443 for custom PEM)
+listen_port = 443
+# tls_mode: autocert | custom
+tls_mode = autocert
+cert_file =
+key_file =
+check_interval_sec = 60
+
+[openwrt]
+# Optional OpenWrt 25.12+ router auto-forwarding (IPv4 DNAT + IPv6 /-64 fw4 rule)
+enabled = false
+host = 192.168.1.1
+port = 22
+user = root
+password =
+key_path =
+external_port = 0
+# Set true for local LAN router if ~/.ssh/known_hosts has an old/rotated host key
+insecure_host_key = true

@@ -6,6 +6,7 @@
 !LICENSE
 !Makefile
 !README.md
+!config.ini.example
 !go.mod
 !go.sum
 !cmd/

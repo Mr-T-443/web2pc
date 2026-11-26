@@ -99,6 +99,7 @@ type Settings struct {
 }
 
 type LoadOptions struct {
+	ConfigPath       string
 	ProjectDir       string
 	ModeOverride     string
 	ConnectivityMode string
@@ -196,6 +197,7 @@ func Load(opts LoadOptions) (*Store, error) {
 		},
 	}
 	s.loadPersisted()
+	s.ensureAndLoadINI(opts.ConfigPath)
 	if err := s.applyOverrides(opts); err != nil {
 		return nil, err
 	}

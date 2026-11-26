@@ -109,9 +109,10 @@
       </div>
       <div class="row" style="margin-bottom:6px;">
         <label class="row" style="flex:0 0 auto;"><input type="checkbox" id="owrtEnabled" /> OpenWrt Auto-Forward</label>
-        <input type="text" id="owrtHost" placeholder="192.168.1.1" style="max-width:150px;" />
-        <input type="text" id="owrtUser" placeholder="root" style="max-width:90px;" />
-        <input type="password" id="owrtPass" placeholder="Router SSH password (or env)" style="max-width:190px;" />
+        <input type="text" id="owrtHost" placeholder="192.168.1.1" style="max-width:140px;" />
+        <input type="text" id="owrtUser" placeholder="root" style="max-width:80px;" />
+        <input type="password" id="owrtPass" placeholder="Router SSH password (or env)" style="max-width:180px;" />
+        <label class="row" style="flex:0 0 auto;" title="Skip SSH known_hosts check for local LAN router"><input type="checkbox" id="owrtInsecure" /> Skip SSH Key</label>
         <button class="btn ok" onclick="saveDDNS()">Apply DDNS</button>
       </div>
       <div id="ddnsMeta" class="muted"></div>
@@ -182,7 +183,7 @@
     </section>
 
     <section class="card">
-      <h2>Available Tools (5)</h2>
+      <h2>Available Tools (<span id="toolCount">6</span>)</h2>
       <table>
         <thead><tr><th>Tool</th><th>Calls</th><th>Errs</th><th>Avg ms</th><th>Role</th></tr></thead>
         <tbody id="toolsBody"></tbody>
@@ -260,6 +261,7 @@ function render(){
   if (document.activeElement.id !== 'ddnsPort') document.getElementById('ddnsPort').value = dd.listen_port || 8443;
   document.getElementById('ddnsTLS').value = dd.tls_mode || 'autocert';
   document.getElementById('owrtEnabled').checked = !!ow.enabled;
+  document.getElementById('owrtInsecure').checked = !!ow.insecure_host_key;
   if (document.activeElement.id !== 'owrtHost') document.getElementById('owrtHost').value = ow.host || '192.168.1.1';
   if (document.activeElement.id !== 'owrtUser') document.getElementById('owrtUser').value = ow.user || 'root';
   document.getElementById('ddnsMeta').textContent = ds.enabled ? `Stack: ${ds.stack_mode||'-'} · IPv4: ${ds.ipv4||'-'} · IPv6: ${ds.ipv6||'-'} · DNS: ${ds.dns_status||'-'}${ds.cgnat?' (CGNAT WARNING!)':''} · OpenWrt: ${os.state||'disabled'}${ds.error?' · Err: '+ds.error:''}` : '';
@@ -321,6 +323,7 @@ function renderClientsAndTools(){
   ).join('') : '<tr><td colspan="5" class="muted">No clients connected yet.</td></tr>';
 
   const metrics = new Map((S.tool_metrics||[]).map(m => [m.name, m]));
+  document.getElementById('toolCount').textContent = (S.tools||[]).length;
   document.getElementById('toolsBody').innerHTML = (S.tools||[]).map(t => {
     const m = metrics.get(t.name) || {calls:0, errors:0, avg_ms:0};
     return `<tr><td><strong>${esc(t.name)}</strong></td><td>${m.calls}</td><td>${m.errors}</td><td>${m.avg_ms}</td><td class="muted">${esc(t.mode)}</td></tr>`;
@@ -378,7 +381,7 @@ function renderLogs(){
 function tog(id){openIds.has(id)?openIds.delete(id):openIds.add(id);document.getElementById('a-'+id)?.classList.toggle('open');}
 async function loadState(){Object.assign(S, await api('/api/state')); render();}
 async function switchConnectivity(m){S.settings.connectivity_mode=m;render();if(m==='cloudflare'){try{const d=await api('/api/connectivity',{connectivity_mode:'cloudflare'});S.settings=d.settings;S.ddns=d.ddns;S.openwrt=d.openwrt;render();toast('Switched to Cloudflare Tunnel');}catch(e){toast(e.message);}}}
-async function saveDDNS(){try{const d=await api('/api/connectivity',{connectivity_mode:'ddns',ddns:{hostname:document.getElementById('ddnsHost').value.trim(),provider:document.getElementById('ddnsProv').value,listen_port:parseInt(document.getElementById('ddnsPort').value||'8443',10),tls_mode:document.getElementById('ddnsTLS').value},openwrt:{enabled:document.getElementById('owrtEnabled').checked,host:document.getElementById('owrtHost').value.trim(),port:22,user:document.getElementById('owrtUser').value.trim(),password:document.getElementById('owrtPass').value}});S.settings=d.settings;S.ddns=d.ddns;S.openwrt=d.openwrt;render();toast('Direct DDNS applied');}catch(e){toast(e.message);}}
+async function saveDDNS(){try{const d=await api('/api/connectivity',{connectivity_mode:'ddns',ddns:{hostname:document.getElementById('ddnsHost').value.trim(),provider:document.getElementById('ddnsProv').value,listen_port:parseInt(document.getElementById('ddnsPort').value||'8443',10),tls_mode:document.getElementById('ddnsTLS').value},openwrt:{enabled:document.getElementById('owrtEnabled').checked,host:document.getElementById('owrtHost').value.trim(),port:22,user:document.getElementById('owrtUser').value.trim(),password:document.getElementById('owrtPass').value,insecure_host_key:document.getElementById('owrtInsecure').checked}});S.settings=d.settings;S.ddns=d.ddns;S.openwrt=d.openwrt;render();toast('Direct DDNS applied');}catch(e){toast(e.message);}}
 async function setMode(m){try{S.settings=(await api('/api/mode',{mode:m})).settings;render();toast('Mode: '+m);}catch(e){toast(e.message);}}
 async function setJail(v){try{S.settings=(await api('/api/settings',{folder_jail:v})).settings;render();}catch(e){toast(e.message);}}
 async function setLogLevel(v){try{S.settings=(await api('/api/settings',{log_level:v})).settings;toast('Log level: '+v);}catch(e){toast(e.message);}}

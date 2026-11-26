@@ -31,6 +31,7 @@ import (
 )
 
 type cliFlags struct {
+	configPath     string
 	port           int
 	mode           string
 	connectivity   string
@@ -53,6 +54,7 @@ type cliFlags struct {
 
 func parseFlags() (cliFlags, string) {
 	var f cliFlags
+	flag.StringVar(&f.configPath, "config", os.Getenv("WEB2PC_CONFIG"), "optional path to config.ini")
 	flag.IntVar(&f.port, "port", 9494, "internal loopback origin/WebUI port (127.0.0.1)")
 	flag.StringVar(&f.mode, "mode", "", "execution mode: yolo (default), permission, or readonly")
 	flag.StringVar(&f.connectivity, "connectivity", "", "connectivity mode: cloudflare (default) or ddns")
@@ -88,6 +90,7 @@ func main() {
 		jailPtr = &v
 	}
 	store, err := config.Load(config.LoadOptions{
+		ConfigPath:       f.configPath,
 		ProjectDir:       proj,
 		ModeOverride:     f.mode,
 		ConnectivityMode: f.connectivity,
