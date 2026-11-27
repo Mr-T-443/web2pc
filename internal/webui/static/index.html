@@ -105,6 +105,12 @@
       <button class="btn primary" onclick="copyLink()">Copy MCP Link</button>
       <button class="btn" onclick="restartTunnel()">Restart Tunnel</button>
     </div>
+    <div class="row" style="margin-top:8px;">
+      <span class="muted" style="font-size:0.75rem;">Copy link &amp; open AI MCP page:</span>
+      <button class="btn sm" onclick="copyAndOpen('https://gemini.google.com/apps','Gemini')">Gemini Apps</button>
+      <button class="btn sm" onclick="copyAndOpen('https://claude.ai/settings/connectors','Claude')">Claude Connectors</button>
+      <button class="btn sm" onclick="copyAndOpen('https://chatgpt.com/#settings/Connectors','ChatGPT')">ChatGPT Connectors</button>
+    </div>
     <div id="tunInfo" class="muted" style="margin-top:7px;"></div>
   </section>
 
@@ -640,6 +646,12 @@ async function decide(id,ok){const r=document.getElementById('rsn-'+id)?.value||
 async function killExec(id){try{await api('/api/sessions/kill',{id});loadState();}catch(e){toast(e.message);}}
 async function clearAudit(){try{await api('/api/audit/clear',{});S.audit=[];openIds.clear();drawAudit();}catch(e){toast(e.message);}}
 function copyLink(){navigator.clipboard.writeText(document.getElementById('mcpUrl').value).then(()=>toast('MCP link copied'));}
+function copyAndOpen(url,name){
+  const v=document.getElementById('mcpUrl').value;
+  if(v && v.startsWith('http')) navigator.clipboard?.writeText(v).catch(()=>{});
+  toast('MCP link copied — add it in '+name+'!');
+  window.open(url,'_blank','noopener,noreferrer');
+}
 
 function connectSSE(){
   const es = new EventSource('/api/events?admin='+encodeURIComponent(ADMIN));

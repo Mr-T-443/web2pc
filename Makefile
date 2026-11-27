@@ -2,7 +2,19 @@ BIN := web2pc
 PKG := ./cmd/web2pc
 GO := $(shell command -v go 2>/dev/null)
 LIZARD := $(shell command -v lizard 2>/dev/null)
+SCCACHE := $(shell command -v sccache 2>/dev/null)
+CCACHE := $(shell command -v ccache 2>/dev/null)
 PREFIX ?= $(HOME)/.local/bin
+export GOCACHE ?= $(HOME)/.cache/go-build
+export GOMODCACHE ?= $(shell $(GO) env GOMODCACHE 2>/dev/null)
+
+ifneq ($(SCCACHE),)
+CGO_CC := $(SCCACHE) gcc
+else ifneq ($(CCACHE),)
+CGO_CC := $(CCACHE) gcc
+else
+CGO_CC := gcc
+endif
 
 ifeq ($(GO),)
 $(error "go toolchain not found in PATH — install Go 1.22+ before building")
@@ -14,7 +26,7 @@ run: release
 	./$(BIN)
 
 debug:
-	CGO_ENABLED=1 $(GO) build -race -gcflags="all=-N -l" -o $(BIN) $(PKG)
+	CC="$(CGO_CC)" CGO_ENABLED=1 $(GO) build -race -gcflags="all=-N -l" -o $(BIN) $(PKG)
 	./$(BIN)
 
 release:
@@ -22,18 +34,17 @@ release:
 
 cross-build:
 	@mkdir -p dist
-	@for target in \
+	@printf '%s\n' \
 		linux/amd64 linux/arm64 linux/arm linux/mipsle \
 		windows/amd64 windows/arm64 \
 		darwin/amd64 darwin/arm64 \
 		freebsd/amd64 freebsd/arm64 \
-		openbsd/amd64 \
-		android/arm64; do \
-		os=$${target%/*}; arch=$${target#*/}; ext=""; \
+		openbsd/amd64 android/arm64 | \
+	xargs -P "$$(nproc 2>/dev/null || echo 4)" -I {} sh -c ' \
+		target="{}"; os=$${target%/*}; arch=$${target#*/}; ext=""; \
 		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 		echo "Building $$os/$$arch..."; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags="-s -w" -o "dist/$(BIN)-$$os-$$arch$$ext" $(PKG) || exit 1; \
-	done
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch "$(GO)" build -trimpath -ldflags="-s -w" -o "dist/$(BIN)-$$os-$$arch$$ext" "$(PKG)" || exit 255'
 	@echo "All 12 cross-platform targets built in dist/"
 
 kill:
