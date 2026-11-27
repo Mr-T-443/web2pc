@@ -33,6 +33,7 @@ import (
 type cliFlags struct {
 	configPath             string
 	port                   int
+	lan                    bool
 	mode                   string
 	jail                   bool
 	cfToken                string
@@ -55,7 +56,8 @@ type cliFlags struct {
 func parseFlags() (cliFlags, string) {
 	var f cliFlags
 	flag.StringVar(&f.configPath, "config", os.Getenv("WEB2PC_CONFIG"), "optional path to config.ini")
-	flag.IntVar(&f.port, "port", 9494, "internal loopback origin/WebUI port (127.0.0.1)")
+	flag.IntVar(&f.port, "port", 9494, "internal WebUI port (loopback by default, dual-stack with -lan)")
+	flag.BoolVar(&f.lan, "lan", false, "expose WebUI dashboard on LAN (IPv4+IPv6; tunnel still blocks WebUI)")
 	flag.StringVar(&f.mode, "mode", "", "execution mode: yolo (default), permission, or readonly")
 	flag.BoolVar(&f.jail, "jail", false, "restrict file tools inside project folder")
 	flag.StringVar(&f.cfToken, "cf-token", os.Getenv("WEB2PC_CF_TOKEN"), "optional Cloudflare Named Tunnel token")
@@ -86,6 +88,10 @@ func parseFlags() (cliFlags, string) {
 
 func main() {
 	f, proj := parseFlags()
+	if proj == "help" {
+		printHelp()
+		return
+	}
 	if proj == "conf" {
 		if err := runConfCommand(f.configPath); err != nil {
 			fmt.Fprintf(os.Stderr, "conf: %v\n", err)
@@ -127,7 +133,7 @@ func main() {
 	}
 	defer hub.Close()
 
-	ln, actualPort, err := listenLoopback(f.port)
+	ln, actualPort, err := listenDashboard(f.port, f.lan)
 	if err != nil {
 		hub.Log(telemetry.LevelError, "SYS", "listen failed: %v", err)
 		os.Exit(1)
@@ -176,6 +182,7 @@ func runServer(f cliFlags, store *config.Store, hub *telemetry.Hub, ln net.Liste
 	sysCol := sysinfo.NewCollector()
 	mcpSrv := mcpserver.New(store, hub, wsCache, fsSvc, execMgr, gateMgr, authMgr, safetyEval, sysCol)
 	uiSrv = webui.NewServer(port, store, hub, wsCache, gateMgr, execMgr, tunMgr, authMgr, mcpSrv, safetyEval, sysCol)
+	uiSrv.SetLAN(f.lan)
 
 	httpSrv := &http.Server{Handler: uiSrv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -188,9 +195,9 @@ func runServer(f cliFlags, store *config.Store, hub *telemetry.Hub, ln net.Liste
 	}()
 
 	tunMgr.StartAsync()
-	dashURL := fmt.Sprintf("http://127.0.0.1:%d/", port)
-	hub.Log(telemetry.LevelInfo, "SYS", "web2pc v%s (%s/%s) mode=%s jail=%v cache=%dMB",
-		mcpserver.ServerVersion, runtime.GOOS, runtime.GOARCH, st.Mode, st.FolderJail, st.CacheMB)
+	dashURL := dashboardURL(port, f.lan)
+	hub.Log(telemetry.LevelInfo, "SYS", "web2pc v%s (%s/%s) mode=%s jail=%v lan=%v cache=%dMB",
+		mcpserver.ServerVersion, runtime.GOOS, runtime.GOARCH, st.Mode, st.FolderJail, f.lan, st.CacheMB)
 	hub.Log(telemetry.LevelInfo, "SYS", "Project:   %s (rules=%v)", st.ProjectRoot, fsSvc.DetectInstructionFiles())
 	if iniPath := store.ConfigINIPath(); iniPath != "" {
 		hub.Log(telemetry.LevelInfo, "SYS", "Config:    %s", iniPath)
@@ -219,14 +226,32 @@ func runServer(f cliFlags, store *config.Store, hub *telemetry.Hub, ln net.Liste
 	_ = httpSrv.Shutdown(shutCtx)
 }
 
-func listenLoopback(startPort int) (net.Listener, int, error) {
+func listenDashboard(startPort int, lan bool) (net.Listener, int, error) {
+	bindHost := "127.0.0.1"
+	if lan {
+		bindHost = ""
+	}
 	for p := startPort; p < startPort+20; p++ {
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", bindHost, p))
 		if err == nil {
 			return ln, p, nil
 		}
 	}
-	return nil, 0, fmt.Errorf("no free loopback port in range %d-%d", startPort, startPort+19)
+	return nil, 0, fmt.Errorf("no free port in range %d-%d", startPort, startPort+19)
+}
+
+func dashboardURL(port int, lan bool) string {
+	if lan {
+		if host, err := os.Hostname(); err == nil && host != "" {
+			return fmt.Sprintf("http://%s:%d/", host, port)
+		}
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d/", port)
+}
+
+func printHelp() {
+	fmt.Fprintf(os.Stderr, "Usage:\n  web2pc [flags] [project_dir]\n  web2pc conf                 Open config.ini in $VISUAL / $EDITOR\n  web2pc help                 Show this help message\n\nFlags:\n")
+	flag.PrintDefaults()
 }
 
 func applyINIRuntimeFlags(f *cliFlags, rt config.RuntimeFlags) {
@@ -241,6 +266,7 @@ func applyINIRuntimeFlags(f *cliFlags, rt config.RuntimeFlags) {
 		val  *bool
 		dst  *bool
 	}{
+		{"lan", rt.LAN, &f.lan},
 		{"log-json", rt.LogJSON, &f.logJSON},
 		{"quiet", rt.Quiet, &f.quiet},
 		{"no-open", rt.NoOpen, &f.noOpen},

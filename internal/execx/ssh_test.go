@@ -255,9 +255,19 @@ func assertStreamingSSHShell(t *testing.T, mgr *Manager, srv *mockSSHServer, pro
 		t.Fatal(err)
 	}
 	waitStreamSubstring(t, replay, ch, "ping-ws")
-	if srv.winCols.Load() != 140 || srv.winRows.Load() != 48 {
-		t.Fatalf("expected window-change 140x48, got %dx%d", srv.winCols.Load(), srv.winRows.Load())
+	waitWindowSize(t, srv, 140, 48)
+}
+
+func waitWindowSize(t *testing.T, srv *mockSSHServer, wantCols, wantRows int32) {
+	t.Helper()
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.winCols.Load() == wantCols && srv.winRows.Load() == wantRows {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	t.Fatalf("expected window-change %dx%d, got %dx%d", wantCols, wantRows, srv.winCols.Load(), srv.winRows.Load())
 }
 
 func waitStreamSubstring(t *testing.T, replay []byte, ch <-chan []byte, want string) {

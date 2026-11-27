@@ -6,6 +6,7 @@
 
 [server]
 port = 9494
+lan = false                   # true = allow LAN IPv4/IPv6 + hostname access to WebUI (headless devices)
 # project_root = /path/to/project
 # mode = yolo                 # yolo | permission | readonly
 cache_mb = 64

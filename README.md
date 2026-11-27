@@ -153,9 +153,11 @@ text = "Always run make test before reporting completion."
 ```text
 web2pc [flags] [project_dir]
 web2pc conf                    # Open active config.ini in $VISUAL / $EDITOR
+web2pc help                    # Show usage and flags
 
   -config string                 Optional path to config.ini (or WEB2PC_CONFIG)
-  -port int                      Loopback WebUI/origin port (default 9494)
+  -port int                      WebUI/origin port (default 9494)
+  -lan                           Expose WebUI on LAN (IPv4+IPv6 + hostname; tunnel still blocks WebUI)
   -mode string                   yolo (default) | permission | readonly
   -jail                          Restrict file tools inside project_dir
   -cf-token string               Cloudflare Named Tunnel token (or WEB2PC_CF_TOKEN)

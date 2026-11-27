@@ -42,8 +42,14 @@ type Server struct {
 	mcp     *mcpserver.Server
 	safety  *safety.Evaluator
 	sys     *sysinfo.Collector
+	lan     bool
 	picking atomic.Bool
 	series  seriesRing
+}
+
+// SetLAN enables dual-stack private-LAN access to the WebUI dashboard.
+func (s *Server) SetLAN(enabled bool) {
+	s.lan = enabled
 }
 
 func NewServer(
@@ -462,15 +468,27 @@ func (s *Server) isLoopbackHost(host string) bool {
 }
 
 func (s *Server) isLocalAdmin(r *http.Request) bool {
-	if !s.isLoopbackHost(r.Host) || !isLoopbackRemote(r.RemoteAddr) {
-		return false
-	}
 	for _, hdr := range []string{"Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host", "Forwarded"} {
 		if r.Header.Get(hdr) != "" {
 			return false
 		}
 	}
-	return true
+	if s.lan {
+		return s.isLANHost(r.Host) && isPrivateOrLoopbackRemote(r.RemoteAddr)
+	}
+	return s.isLoopbackHost(r.Host) && isLoopbackRemote(r.RemoteAddr)
+}
+
+func (s *Server) isLANHost(host string) bool {
+	if s.isLoopbackHost(host) {
+		return true
+	}
+	if pub := s.tunnel.State().PublicURL; pub != "" {
+		if u, err := url.Parse(pub); err == nil && strings.EqualFold(host, u.Host) {
+			return false
+		}
+	}
+	return host != "" && !strings.ContainsAny(host, " \t/\\")
 }
 
 func isLoopbackRemote(remoteAddr string) bool {
@@ -483,16 +501,28 @@ func isLoopbackRemote(remoteAddr string) bool {
 	return false
 }
 
+func isPrivateOrLoopbackRemote(remoteAddr string) bool {
+	var addr netip.Addr
+	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		addr = ap.Addr().Unmap()
+	} else if a, err := netip.ParseAddr(remoteAddr); err == nil {
+		addr = a.Unmap()
+	} else {
+		return false
+	}
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
 func (s *Server) hostAllowed(r *http.Request) bool {
 	if s.isLoopbackHost(r.Host) {
 		return true
 	}
 	if pub := s.tunnel.State().PublicURL; pub != "" {
-		if u, err := url.Parse(pub); err == nil {
-			return strings.EqualFold(r.Host, u.Host)
+		if u, err := url.Parse(pub); err == nil && strings.EqualFold(r.Host, u.Host) {
+			return true
 		}
 	}
-	return false
+	return s.lan && s.isLANHost(r.Host)
 }
 
 func isPublicPath(p string) bool {

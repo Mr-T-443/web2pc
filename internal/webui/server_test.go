@@ -144,6 +144,58 @@ func TestTelemetryDashboardAssetsAndState(t *testing.T) {
 	}
 }
 
+func TestLANModeAllowsPrivateAndRejectsTunnelAndPublicIP(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+	t.Setenv("WEB2PC_HOME", home)
+	st, _ := config.Load(config.LoadOptions{ProjectDir: proj, TokenOverride: "tok123"})
+	hub, _ := telemetry.NewHub("error", false, true, "")
+	t.Cleanup(hub.Close)
+	c := cache.New(8, nil)
+	em := execx.NewManager(nil)
+	t.Cleanup(em.StopAll)
+	am := auth.NewManager(home, "tok123", nil)
+	eval := safety.NewEvaluator(home, safety.DefaultPolicy())
+	sysCol := sysinfo.NewCollector()
+	fsSvc := fsops.NewService(st, c)
+	gm := gate.NewManager(hub)
+	tm := tunnel.NewManager(home, 9494, "", "", nil)
+	ms := mcpserver.New(st, hub, c, fsSvc, em, gm, am, eval, sysCol)
+	srv := NewServer(9494, st, hub, c, gm, em, tm, am, ms, eval, sysCol)
+	srv.SetLAN(true)
+	h := srv.Handler()
+
+	// Private IPv4 & ULA IPv6 with hostname miboxarm:9494 allowed
+	for _, remote := range []string{"192.168.1.50:55555", "[fda3:4a47:8e8c::1]:55555"} {
+		req := httptest.NewRequest(http.MethodGet, "http://miboxarm:9494/", nil)
+		req.Host = "miboxarm:9494"
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for LAN remote %s, got %d", remote, rec.Code)
+		}
+	}
+
+	// Public WAN IP & Cloudflare Tunnel header must STILL be 404
+	for _, tc := range []struct{ remote, hdr string }{
+		{"203.0.113.10:55555", ""},
+		{"192.168.1.50:55555", "abc-cf-ray"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://miboxarm:9494/", nil)
+		req.Host = "miboxarm:9494"
+		req.RemoteAddr = tc.remote
+		if tc.hdr != "" {
+			req.Header.Set("Cf-Ray", tc.hdr)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for remote=%s hdr=%s, got %d", tc.remote, tc.hdr, rec.Code)
+		}
+	}
+}
+
 func TestSSHProfileAPIInstructionsAndTerminalWebSocket(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

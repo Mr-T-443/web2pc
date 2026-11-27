@@ -30,6 +30,9 @@ func (s *Server) newTerminalUpgrader() websocket.Upgrader {
 			if err != nil {
 				return false
 			}
+			if s.lan {
+				return s.isLANHost(u.Host)
+			}
 			return s.isLoopbackHost(u.Host)
 		},
 	}

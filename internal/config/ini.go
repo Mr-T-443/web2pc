@@ -11,6 +11,7 @@ import (
 // RuntimeFlags holds CLI-equivalent startup options configurable via config.ini.
 type RuntimeFlags struct {
 	Port    int
+	LAN     *bool
 	LogJSON *bool
 	LogFile string
 	Quiet   *bool
@@ -198,6 +199,7 @@ func applyINIRuntimeBools(kv map[string]string, rt *RuntimeFlags) error {
 		key string
 		dst **bool
 	}{
+		{"lan", &rt.LAN},
 		{"log_json", &rt.LogJSON},
 		{"quiet", &rt.Quiet},
 		{"no_open", &rt.NoOpen},
