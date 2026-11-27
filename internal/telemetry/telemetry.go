@@ -121,9 +121,14 @@ type Hub struct {
 	startedAt   time.Time
 	seq         atomic.Uint64
 	subSeq      atomic.Uint64
+	subCount    atomic.Int64
 	subs        map[uint64]chan Event
 	logs        []LogEntry
+	logHead     int
+	logCount    int
 	audit       []AuditEntry
+	auditHead   int
+	auditCount  int
 	safety      []SafetyEvent
 	auditIdx    map[string]int
 	clients     map[string]*ClientRecord
@@ -143,7 +148,9 @@ func NewHub(levelStr string, jsonLogs, stdioQuiet bool, logPath string) (*Hub, e
 		useColor:    isTTY(os.Stderr),
 		startedAt:   time.Now(),
 		subs:        make(map[uint64]chan Event),
-		auditIdx:    make(map[string]int),
+		logs:        make([]LogEntry, maxLogEntries),
+		audit:       make([]AuditEntry, maxAuditEntries),
+		auditIdx:    make(map[string]int, maxAuditEntries),
 		clients:     make(map[string]*ClientRecord),
 		toolMetrics: make(map[string]*ToolMetric),
 	}
@@ -180,18 +187,28 @@ func (h *Hub) Subscribe() (<-chan Event, func()) {
 	ch := make(chan Event, 128)
 	h.mu.Lock()
 	h.subs[id] = ch
+	h.subCount.Store(int64(len(h.subs)))
 	h.mu.Unlock()
 	return ch, func() {
 		h.mu.Lock()
 		if c, ok := h.subs[id]; ok {
 			delete(h.subs, id)
+			h.subCount.Store(int64(len(h.subs)))
 			close(c)
 		}
 		h.mu.Unlock()
 	}
 }
 
+// HasSubscribers reports whether any live SSE/dashboard client is listening.
+func (h *Hub) HasSubscribers() bool {
+	return h.subCount.Load() > 0
+}
+
 func (h *Hub) Broadcast(ev Event) {
+	if h.subCount.Load() == 0 {
+		return
+	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for _, ch := range h.subs {
@@ -215,14 +232,24 @@ func (h *Hub) Log(lvl Level, component, format string, args ...any) {
 	}
 
 	h.mu.Lock()
-	h.logs = append([]LogEntry{entry}, h.logs...)
-	if len(h.logs) > maxLogEntries {
-		h.logs = slices.Clone(h.logs[:maxLogEntries])
-	}
+	h.pushLogLocked(entry)
 	h.writeSinkLocked(entry)
 	h.mu.Unlock()
 
-	h.Broadcast(Event{Type: "log_added", Data: entry})
+	if h.subCount.Load() > 0 {
+		h.Broadcast(Event{Type: "log_added", Data: entry})
+	}
+}
+
+func (h *Hub) pushLogLocked(entry LogEntry) {
+	if h.logCount < maxLogEntries {
+		slot := (h.logHead + h.logCount) % maxLogEntries
+		h.logs[slot] = entry
+		h.logCount++
+		return
+	}
+	h.logs[h.logHead] = entry
+	h.logHead = (h.logHead + 1) % maxLogEntries
 }
 
 func (h *Hub) writeSinkLocked(e LogEntry) {
@@ -310,33 +337,40 @@ func (h *Hub) StartAudit(entry AuditEntry) string {
 	h.totalCalls.Add(1)
 
 	h.mu.Lock()
-	h.audit = append(h.audit, entry)
-	if len(h.audit) > maxAuditEntries {
-		h.audit = slices.Clone(h.audit[len(h.audit)-maxAuditEntries:])
-		h.rebuildAuditIndexLocked()
+	if h.auditCount < maxAuditEntries {
+		slot := (h.auditHead + h.auditCount) % maxAuditEntries
+		h.audit[slot] = entry
+		h.auditIdx[entry.ID] = slot
+		h.auditCount++
 	} else {
-		h.auditIdx[entry.ID] = len(h.audit) - 1
+		slot := h.auditHead
+		delete(h.auditIdx, h.audit[slot].ID)
+		h.audit[slot] = entry
+		h.auditIdx[entry.ID] = slot
+		h.auditHead = (h.auditHead + 1) % maxAuditEntries
 	}
 	h.mu.Unlock()
 
 	h.Log(LevelInfo, "TOOL", "--> %-7s mode=%s target=%s ssh=%s args=%s",
 		entry.Tool, entry.Mode, Truncate(entry.Target, 80), entry.SSHProfile, entry.Args)
-	h.Broadcast(Event{Type: "audit_added", Data: entry})
-	h.Broadcast(Event{Type: "stats", Data: h.Stats()})
+	if h.subCount.Load() > 0 {
+		h.Broadcast(Event{Type: "audit_added", Data: entry})
+		h.Broadcast(Event{Type: "stats", Data: h.Stats()})
+	}
 	return entry.ID
 }
 
 func (h *Hub) UpdateAudit(id string, mutate func(*AuditEntry)) {
 	h.mu.Lock()
-	idx, ok := h.auditIdx[id]
-	if !ok || idx < 0 || idx >= len(h.audit) {
+	slot, ok := h.auditIdx[id]
+	if !ok {
 		h.mu.Unlock()
 		return
 	}
-	prev := h.audit[idx].Status
-	mutate(&h.audit[idx])
-	h.audit[idx].Result = Truncate(h.audit[idx].Result, maxResultChars)
-	updated := h.audit[idx]
+	prev := h.audit[slot].Status
+	mutate(&h.audit[slot])
+	h.audit[slot].Result = Truncate(h.audit[slot].Result, maxResultChars)
+	updated := h.audit[slot]
 	if prev != updated.Status && updated.Status != "running" && updated.Status != "waiting_approval" {
 		h.recordToolMetricLocked(updated.Tool, updated.Status, updated.DurationMs)
 	}
@@ -346,25 +380,31 @@ func (h *Hub) UpdateAudit(id string, mutate func(*AuditEntry)) {
 		h.bumpStatusCounters(updated.Status)
 		h.logAuditCompletion(updated)
 	}
-	h.Broadcast(Event{Type: "audit_updated", Data: updated})
-	h.Broadcast(Event{Type: "stats", Data: h.Stats()})
-	h.Broadcast(Event{Type: "tool_metrics_changed", Data: h.ListToolMetrics()})
+	if h.subCount.Load() > 0 {
+		h.Broadcast(Event{Type: "audit_updated", Data: updated})
+		h.Broadcast(Event{Type: "stats", Data: h.Stats()})
+		h.Broadcast(Event{Type: "tool_metrics_changed", Data: h.ListToolMetrics()})
+	}
 }
 
 func (h *Hub) ClearAudit() {
 	h.mu.Lock()
-	h.audit = h.audit[:0]
+	h.auditHead = 0
+	h.auditCount = 0
 	clear(h.auditIdx)
 	h.mu.Unlock()
-	h.Broadcast(Event{Type: "audit_cleared", Data: map[string]bool{"ok": true}})
+	if h.subCount.Load() > 0 {
+		h.Broadcast(Event{Type: "audit_cleared", Data: map[string]bool{"ok": true}})
+	}
 }
 
 func (h *Hub) ListAudit() []AuditEntry {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	out := make([]AuditEntry, len(h.audit))
-	for i := range h.audit {
-		out[i] = h.audit[len(h.audit)-1-i]
+	out := make([]AuditEntry, h.auditCount)
+	for i := range h.auditCount {
+		idx := (h.auditHead + h.auditCount - 1 - i) % maxAuditEntries
+		out[i] = h.audit[idx]
 	}
 	return out
 }
@@ -372,7 +412,12 @@ func (h *Hub) ListAudit() []AuditEntry {
 func (h *Hub) ListLogs() []LogEntry {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return slices.Clone(h.logs)
+	out := make([]LogEntry, h.logCount)
+	for i := range h.logCount {
+		idx := (h.logHead + h.logCount - 1 - i) % maxLogEntries
+		out[i] = h.logs[idx]
+	}
+	return out
 }
 
 func (h *Hub) ListToolMetrics() []ToolMetric {
@@ -424,13 +469,6 @@ func (h *Hub) ListSafety() []SafetyEvent {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return slices.Clone(h.safety)
-}
-
-func (h *Hub) rebuildAuditIndexLocked() {
-	clear(h.auditIdx)
-	for i, e := range h.audit {
-		h.auditIdx[e.ID] = i
-	}
 }
 
 func (h *Hub) recordToolMetricLocked(name, status string, ms int64) {

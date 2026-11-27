@@ -131,25 +131,82 @@ func (s *Store) SetSystemInstructions(filePath, customText string) error {
 	return nil
 }
 
+type instrCacheEntry struct {
+	valid    bool
+	filePath string
+	text     string
+	mtimeNs  int64
+	size     int64
+	combined string
+	digest   string
+	fileErr  string
+}
+
 // ResolveSystemInstructions dynamically loads the configured file and combines it with custom text.
 func (s *Store) ResolveSystemInstructions() (string, string) {
-	st := s.Get()
+	combined, _, fileErr := s.ResolveSystemInstructionsWithDigest()
+	return combined, fileErr
+}
+
+// ResolveSystemInstructionsWithDigest returns combined instructions and their cached digest,
+// avoiding file reads and SHA-256 hashing when neither text nor file mtime/size changed.
+func (s *Store) ResolveSystemInstructionsWithDigest() (string, string, string) {
+	s.mu.RLock()
+	fileRaw, customText, root := s.settings.SystemInstructionsFile, s.settings.SystemInstructionsText, s.settings.ProjectRoot
+	s.mu.RUnlock()
+	if fileRaw == "" && strings.TrimSpace(customText) == "" {
+		return "", "", ""
+	}
+	resolved, mtimeNs, size, statErr := s.statInstructionFile(fileRaw, root)
+
+	s.instrMu.Lock()
+	defer s.instrMu.Unlock()
+	c := &s.instrCache
+	if statErr == nil && c.valid && c.filePath == resolved && c.text == customText && c.mtimeNs == mtimeNs && c.size == size && c.fileErr == "" {
+		return c.combined, c.digest, ""
+	}
+	combined, fileErr := buildCombinedInstructions(fileRaw, resolved, customText, statErr)
+	digest := InstructionsDigest(combined)
+	*c = instrCacheEntry{
+		valid: statErr == nil, filePath: resolved, text: customText,
+		mtimeNs: mtimeNs, size: size, combined: combined, digest: digest, fileErr: fileErr,
+	}
+	return combined, digest, fileErr
+}
+
+func (s *Store) statInstructionFile(fileRaw, root string) (string, int64, int64, error) {
+	if fileRaw == "" {
+		return "", 0, 0, nil
+	}
+	resolved := s.resolveInstructionPath(fileRaw, root)
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return resolved, 0, 0, err
+	}
+	if info.IsDir() {
+		return resolved, 0, 0, fmt.Errorf("%s is a directory", resolved)
+	}
+	return resolved, info.ModTime().UnixNano(), info.Size(), nil
+}
+
+func buildCombinedInstructions(fileRaw, resolved, customText string, statErr error) (string, string) {
 	filePart, fileErr := "", ""
-	if st.SystemInstructionsFile != "" {
-		resolved := s.resolveInstructionPath(st.SystemInstructionsFile, st.ProjectRoot)
+	if statErr != nil {
+		fileErr = statErr.Error()
+	} else if resolved != "" {
 		txt, truncated, err := readInstructionFile(resolved)
 		if err != nil {
 			fileErr = err.Error()
-		} else if strings.TrimSpace(txt) != "" {
+		} else if trimmedFile := strings.TrimSpace(txt); trimmedFile != "" {
 			suffix := ""
 			if truncated {
 				suffix = "\n...[truncated at 64 KiB]"
 			}
-			filePart = fmt.Sprintf("### Instructions File (%s)\n%s%s", st.SystemInstructionsFile, strings.TrimSpace(txt), suffix)
+			filePart = fmt.Sprintf("### Instructions File (%s)\n%s%s", fileRaw, trimmedFile, suffix)
 		}
 	}
 	textPart := ""
-	if trimmed := strings.TrimSpace(st.SystemInstructionsText); trimmed != "" {
+	if trimmed := strings.TrimSpace(customText); trimmed != "" {
 		textPart = "### Custom Instructions\n" + trimmed
 	}
 	return joinInstructionParts(filePart, textPart), fileErr

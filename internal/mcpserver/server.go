@@ -27,7 +27,7 @@ import (
 
 const (
 	ServerName    = "web2pc"
-	ServerVersion = "2.2.1"
+	ServerVersion = "2.2.2"
 )
 
 type ToolDescriptor struct {
@@ -407,7 +407,9 @@ func (s *Server) runTool(
 	execT0 := time.Now()
 	out, cacheHit, err := execFn()
 	execMs := time.Since(execT0).Milliseconds()
-	s.hub.Broadcast(telemetry.Event{Type: "cache_changed", Data: s.cache.Stats()})
+	if s.hub.HasSubscribers() {
+		s.hub.Broadcast(telemetry.Event{Type: "cache_changed", Data: s.cache.Stats()})
+	}
 	if err != nil {
 		s.finishToolErrorWithTiming(auditID, "error", deriveDecision(st.Mode, "error", verdict), err.Error(), "", gateWaitMs, execMs, t0)
 		return errResult(err.Error()), nil, nil
@@ -473,7 +475,7 @@ func (s *Server) injectHostContext(ctx context.Context, body string) string {
 			prefix.WriteByte('\n')
 		}
 	}
-	if banner := s.modeBannerForSession(ctx, s.store.Get().Mode); banner != "" {
+	if banner := s.modeBannerForSession(ctx, s.store.Mode()); banner != "" {
 		prefix.WriteString(banner)
 		prefix.WriteByte('\n')
 	}
@@ -628,8 +630,7 @@ func (s *Server) resolveForSafety(raw string) string {
 }
 
 func (s *Server) instrBannerForSession(ctx context.Context) string {
-	combined, _ := s.store.ResolveSystemInstructions()
-	digest := config.InstructionsDigest(combined)
+	combined, digest, _ := s.store.ResolveSystemInstructionsWithDigest()
 	skey := s.sessionKey(ctx)
 	s.sessMu.Lock()
 	prev, seen := s.seenInstrHash[skey]

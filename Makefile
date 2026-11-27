@@ -20,7 +20,7 @@ ifeq ($(GO),)
 $(error "go toolchain not found in PATH — install Go 1.22+ before building")
 endif
 
-.PHONY: run debug release cross-build kill download install uninstall test clean audit
+.PHONY: run debug release cross-build kill download install uninstall test clean audit pgo
 
 run: release
 	./$(BIN)
@@ -74,3 +74,6 @@ ifeq ($(LIZARD),)
 endif
 	$(LIZARD) -C 10 -w -x "*/vendor/*" cmd/ internal/
 	$(GO) vet ./...
+
+pgo:
+	$(GO) test -run=^$$ -bench=BenchmarkMCP -benchtime=2s -cpuprofile=$(PKG)/default.pgo ./internal/mcpserver

@@ -80,6 +80,8 @@ type Store struct {
 	token      string
 	settings   Settings
 	onChange   func(Settings)
+	instrMu    sync.Mutex
+	instrCache instrCacheEntry
 }
 
 // ParseMode normalizes mode aliases (auto->yolo, perma->permission).
@@ -307,6 +309,25 @@ func (s *Store) Get() Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.snapshotLocked()
+}
+
+// Mode returns the current permission mode without cloning Settings slices.
+func (s *Store) Mode() PermissionMode {
+	s.mu.RLock()
+	m := s.settings.Mode
+	s.mu.RUnlock()
+	return m
+}
+
+// FastLimits returns hot-path execution limits without cloning Settings slices.
+func (s *Store) FastLimits() (PermissionMode, int, int, int) {
+	s.mu.RLock()
+	m := s.settings.Mode
+	maxOut := s.settings.MaxOutputChars
+	aprSec := s.settings.ApprovalTimeoutSec
+	conc := s.settings.MaxConcurrency
+	s.mu.RUnlock()
+	return m, maxOut, aprSec, conc
 }
 
 // Redacted returns a UI-safe Settings copy without exposing CFToken or SSH secrets.
