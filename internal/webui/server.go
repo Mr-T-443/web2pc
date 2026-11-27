@@ -27,7 +27,7 @@ import (
 	"web2pc/internal/tunnel"
 )
 
-//go:embed static/index.html
+//go:embed static/index.html static/vendor/*
 var staticFS embed.FS
 
 type Server struct {
@@ -79,17 +79,25 @@ func (s *Server) Handler() http.Handler {
 	s.auth.RegisterRoutes(mux)
 
 	mux.HandleFunc("GET /{$}", s.handleIndex)
+	mux.Handle("GET /static/", http.FileServer(http.FS(staticFS)))
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("GET /api/events", s.handleSSE)
 	mux.HandleFunc("POST /api/mode", s.handleSetMode)
 	mux.HandleFunc("POST /api/settings", s.handleSettings)
+	mux.HandleFunc("POST /api/instructions", s.handleSetInstructions)
+	mux.HandleFunc("POST /api/ssh/profiles", s.handleUpsertSSHProfile)
+	mux.HandleFunc("DELETE /api/ssh/profiles/{name}", s.handleDeleteSSHProfile)
+	mux.HandleFunc("POST /api/ssh/test", s.handleTestSSHProfile)
+	mux.HandleFunc("POST /api/ssh/trust", s.handleTrustSSHHost)
 	mux.HandleFunc("POST /api/project", s.handleSetProject)
 	mux.HandleFunc("POST /api/pick-folder", s.handlePickFolder)
 	mux.HandleFunc("POST /api/tunnel/restart", s.handleRestartTunnel)
 	mux.HandleFunc("POST /api/cache/refresh", s.handleRefreshCache)
 	mux.HandleFunc("POST /api/cache/clear", s.handleClearCache)
 	mux.HandleFunc("POST /api/approvals/{id}", s.handleApproval)
+	mux.HandleFunc("POST /api/sessions/start", s.handleStartSession)
 	mux.HandleFunc("POST /api/sessions/kill", s.handleKillSession)
+	mux.HandleFunc("GET /api/ws/terminal", s.handleTerminalWS)
 	mux.HandleFunc("POST /api/audit/clear", s.handleClearAudit)
 
 	mux.HandleFunc("/mcp", s.mcp.HandleHTTPMCP)
@@ -157,7 +165,7 @@ func applyCORS(w http.ResponseWriter, p string) {
 
 func (s *Server) authorizeRequest(w http.ResponseWriter, r *http.Request, pathToken string) bool {
 	p := r.URL.Path
-	if p == "/" || strings.HasPrefix(p, "/api/") {
+	if p == "/" || strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/api/") {
 		return s.authorizeAdminAPI(w, r, p)
 	}
 	if !isPublicPath(p) && !s.auth.Authorized(r, pathToken) {
@@ -178,12 +186,12 @@ func (s *Server) authorizeAdminAPI(w http.ResponseWriter, r *http.Request, p str
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:")
 	if !strings.HasPrefix(p, "/api/") {
 		return true
 	}
 	sec := r.Header.Get("X-Web2Pc-Admin")
-	if sec == "" && p == "/api/events" {
+	if sec == "" && (p == "/api/events" || p == "/api/ws/terminal") {
 		sec = r.URL.Query().Get("admin")
 	}
 	if !s.auth.CheckAdmin(sec) {
@@ -211,9 +219,12 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	if tun.PublicURL != "" {
 		mcpURL = fmt.Sprintf("%s/mcp/%s", tun.PublicURL, s.store.Token())
 	}
+	combinedInstr, instrErr := s.store.ResolveSystemInstructions()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings":      s.store.Redacted(),
-		"platform":      runtime.GOOS + "/" + runtime.GOARCH,
+		"settings":           s.store.Redacted(),
+		"instructions_chars": len(combinedInstr),
+		"instructions_err":   instrErr,
+		"platform":           runtime.GOOS + "/" + runtime.GOARCH,
 		"host_info":     s.sys.Snapshot(),
 		"tunnel":       tun,
 		"mcp_url":      mcpURL,

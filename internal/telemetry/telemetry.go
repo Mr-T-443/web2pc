@@ -22,10 +22,10 @@ const (
 )
 
 const (
-	maxAuditEntries = 300
-	maxLogEntries   = 400
-	maxResultChars  = 3500
-	maxArgsChars    = 2000
+	maxAuditEntries = 500
+	maxLogEntries   = 1000
+	maxResultChars  = 4500
+	maxArgsChars    = 2500
 )
 
 type Event struct {
@@ -40,19 +40,36 @@ type LogEntry struct {
 	Message   string `json:"message"`
 }
 
+// UsageMetrics stores provider-exposed token/cost telemetry plus exact payload byte sizes.
+type UsageMetrics struct {
+	Model        string   `json:"model,omitempty"`
+	InputTokens  *int64   `json:"input_tokens,omitempty"`
+	OutputTokens *int64   `json:"output_tokens,omitempty"`
+	TotalTokens  *int64   `json:"total_tokens,omitempty"`
+	CostUSD      *float64 `json:"cost_usd,omitempty"`
+	ReqBytes     int      `json:"req_bytes,omitempty"`
+	RespBytes    int      `json:"resp_bytes,omitempty"`
+}
+
 type AuditEntry struct {
-	ID         string `json:"id"`
-	Timestamp  string `json:"ts"`
-	Tool       string `json:"tool"`
-	Mode       string `json:"mode"`
-	Target     string `json:"target"`
-	Args       string `json:"args"`
-	Status     string `json:"status"`
-	Result     string `json:"result,omitempty"`
-	Error      string `json:"error,omitempty"`
-	Hint       string `json:"hint,omitempty"`
-	DurationMs int64  `json:"ms"`
-	CacheHit   bool   `json:"cache_hit,omitempty"`
+	ID         string       `json:"id"`
+	Timestamp  string       `json:"ts"`
+	Tool       string       `json:"tool"`
+	Mode       string       `json:"mode"`
+	Decision   string       `json:"decision,omitempty"`
+	Target     string       `json:"target"`
+	SSHProfile string       `json:"ssh_profile,omitempty"`
+	SSHTarget  string       `json:"ssh_target,omitempty"`
+	Args       string       `json:"args"`
+	Status     string       `json:"status"`
+	Result     string       `json:"result,omitempty"`
+	Error      string       `json:"error,omitempty"`
+	Hint       string       `json:"hint,omitempty"`
+	DurationMs int64        `json:"ms"`
+	GateWaitMs int64        `json:"gate_wait_ms,omitempty"`
+	ExecMs     int64        `json:"exec_ms,omitempty"`
+	CacheHit   bool         `json:"cache_hit,omitempty"`
+	Usage      UsageMetrics `json:"usage,omitempty"`
 }
 
 type ClientRecord struct {
@@ -302,7 +319,8 @@ func (h *Hub) StartAudit(entry AuditEntry) string {
 	}
 	h.mu.Unlock()
 
-	h.Log(LevelInfo, "TOOL", "--> %-7s mode=%s args=%s", entry.Tool, entry.Mode, entry.Args)
+	h.Log(LevelInfo, "TOOL", "--> %-7s mode=%s target=%s ssh=%s args=%s",
+		entry.Tool, entry.Mode, Truncate(entry.Target, 80), entry.SSHProfile, entry.Args)
 	h.Broadcast(Event{Type: "audit_added", Data: entry})
 	h.Broadcast(Event{Type: "stats", Data: h.Stats()})
 	return entry.ID
@@ -442,15 +460,24 @@ func (h *Hub) bumpStatusCounters(status string) {
 }
 
 func (h *Hub) logAuditCompletion(u AuditEntry) {
+	extra := ""
+	if u.SSHProfile != "" || u.SSHTarget != "" {
+		extra = fmt.Sprintf(" ssh=%s(%s)", u.SSHProfile, u.SSHTarget)
+	}
+	if u.Decision != "" {
+		extra += " dec=" + u.Decision
+	}
 	switch u.Status {
 	case "allowed", "approved":
-		h.Log(LevelInfo, "OK", "<-- %-7s %s (%dms, cache=%v)", u.Tool, u.Status, u.DurationMs, u.CacheHit)
+		h.Log(LevelInfo, "OK", "<-- %-7s %s (%dms, exec=%dms, wait=%dms, cache=%v)%s",
+			u.Tool, u.Status, u.DurationMs, u.ExecMs, u.GateWaitMs, u.CacheHit, extra)
 	case "denied", "timeout":
-		h.Log(LevelWarn, "DENY", "<-- %-7s [%s] (%dms) %s", u.Tool, u.Status, u.DurationMs, u.Error)
+		h.Log(LevelWarn, "DENY", "<-- %-7s [%s] (%dms, wait=%dms) %s%s",
+			u.Tool, u.Status, u.DurationMs, u.GateWaitMs, u.Error, extra)
 	case "waiting_approval":
-		h.Log(LevelInfo, "GATE", "||| %-7s waiting approval: %s", u.Tool, u.Target)
+		h.Log(LevelInfo, "GATE", "||| %-7s waiting approval: %s%s", u.Tool, u.Target, extra)
 	default:
-		h.Log(LevelError, "ERR", "<-- %-7s [%s] (%dms) %s | %s", u.Tool, u.Status, u.DurationMs, u.Error, u.Hint)
+		h.Log(LevelError, "ERR", "<-- %-7s [%s] (%dms) %s | %s%s", u.Tool, u.Status, u.DurationMs, u.Error, u.Hint, extra)
 	}
 }
 

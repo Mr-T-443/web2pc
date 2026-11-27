@@ -27,7 +27,7 @@ import (
 
 const (
 	ServerName    = "web2pc"
-	ServerVersion = "2.1.0"
+	ServerVersion = "2.2.0"
 )
 
 type ToolDescriptor struct {
@@ -93,9 +93,10 @@ type execInput struct {
 	WaitMs     int    `json:"wait_ms,omitempty" jsonschema:"Wait ms after start/send before reading output"`
 	PTY        *bool  `json:"pty,omitempty" jsonschema:"Use PTY for interactive session (default true)"`
 	Dir        string `json:"dir,omitempty" jsonschema:"Working directory override"`
-	Host       string `json:"host,omitempty" jsonschema:"Optional SSH target (user@host or host)"`
-	User       string `json:"user,omitempty" jsonschema:"SSH username"`
-	Port       int    `json:"port,omitempty" jsonschema:"SSH port (default 22)"`
+	Host            string `json:"host,omitempty" jsonschema:"Optional SSH target (user@host or host)"`
+	Profile         string `json:"profile,omitempty" jsonschema:"Saved SSH profile name from WebUI/config"`
+	User            string `json:"user,omitempty" jsonschema:"SSH username"`
+	Port            int    `json:"port,omitempty" jsonschema:"SSH port (default 22)"`
 	Password        string `json:"password,omitempty" jsonschema:"SSH password"`
 	KeyPath         string `json:"key_path,omitempty" jsonschema:"SSH private key path"`
 	InsecureHostKey bool   `json:"insecure_host_key,omitempty" jsonschema:"Skip SSH known_hosts check (insecure)"`
@@ -117,10 +118,11 @@ type Server struct {
 	toolsList []ToolDescriptor
 	pathLock  *scheduler.PathLocker
 
-	sessMu   sync.RWMutex
-	sessions map[string]time.Time
-	seenSys  map[string]time.Time
-	seenMode map[string]config.PermissionMode
+	sessMu        sync.RWMutex
+	sessions      map[string]time.Time
+	seenSys       map[string]time.Time
+	seenMode      map[string]config.PermissionMode
+	seenInstrHash map[string]string
 }
 
 type ctxKey string
@@ -156,10 +158,11 @@ func New(
 		auth:     authMgr,
 		safety:   eval,
 		sys:      sysCol,
-		pathLock: scheduler.NewPathLocker(),
-		sessions: make(map[string]time.Time),
-		seenSys:  make(map[string]time.Time),
-		seenMode: make(map[string]config.PermissionMode),
+		pathLock:      scheduler.NewPathLocker(),
+		sessions:      make(map[string]time.Time),
+		seenSys:       make(map[string]time.Time),
+		seenMode:      make(map[string]config.PermissionMode),
+		seenInstrHash: make(map[string]string),
 	}
 
 	opts := &mcp.ServerOptions{
@@ -299,42 +302,43 @@ func (s *Server) registerTools() {
 
 	s.addToolMeta("read", "Read file(s), list dir/tree, inspect info, diff, or fetch https:// URL.", "read")
 	mcp.AddTool(s.sdk, &mcp.Tool{Name: "read", Description: "Read file(s) (path or paths[]), list dir/tree, inspect info, diff, or fetch https:// URL.", Annotations: ro},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in readInput) (*mcp.CallToolResult, any, error) {
-			return s.handleRead(ctx, in)
+		func(ctx context.Context, req *mcp.CallToolRequest, in readInput) (*mcp.CallToolResult, any, error) {
+			return s.handleRead(withToolRequest(ctx, req), in)
 		})
 
 	s.addToolMeta("search", "Parallel grep/regex content search or filename search across workspace.", "read")
 	mcp.AddTool(s.sdk, &mcp.Tool{Name: "search", Description: "Parallel grep/regex content search or filename search.", Annotations: ro},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in searchInput) (*mcp.CallToolResult, any, error) {
+		func(ctx context.Context, req *mcp.CallToolRequest, in searchInput) (*mcp.CallToolResult, any, error) {
+			c := withToolRequest(ctx, req)
 			p := fsops.SearchParams(in)
-			return s.runTool(ctx, "search", in.Query, in, false, nil, func() (string, bool, error) {
-				out, hits, err := s.fs.Search(ctx, p)
+			return s.runTool(c, "search", in.Query, in, false, nil, func() (string, bool, error) {
+				out, hits, err := s.fs.Search(c, p)
 				return out, hits > 0, err
 			})
 		})
 
 	s.addToolMeta("write", "Atomic full-file write(s), snippet replace, edits, patch, or append.", "write")
 	mcp.AddTool(s.sdk, &mcp.Tool{Name: "write", Description: "Atomic write/edit single (path) or multiple files concurrently (files[]).", Annotations: wr},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in writeInput) (*mcp.CallToolResult, any, error) {
-			return s.handleWrite(ctx, in)
+		func(ctx context.Context, req *mcp.CallToolRequest, in writeInput) (*mcp.CallToolResult, any, error) {
+			return s.handleWrite(withToolRequest(ctx, req), in)
 		})
 
 	s.addToolMeta("manage", "Filesystem ops (mkdir, mv, cp, rm), git commands, and workspace pwd/cd.", "write")
 	mcp.AddTool(s.sdk, &mcp.Tool{Name: "manage", Description: "Manage files/dirs (mkdir, mv, cp, rm), git, or workspace (pwd, cd).", Annotations: wr},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in manageInput) (*mcp.CallToolResult, any, error) {
-			return s.handleManage(ctx, in)
+		func(ctx context.Context, req *mcp.CallToolRequest, in manageInput) (*mcp.CallToolResult, any, error) {
+			return s.handleManage(withToolRequest(ctx, req), in)
 		})
 
-	s.addToolMeta("exec", "Execute shell command(s), persistent PTY sessions, or remote SSH.", "exec")
-	mcp.AddTool(s.sdk, &mcp.Tool{Name: "exec", Description: "Run shell command(s) (cmd or cmds[] concurrently), interactive PTY, or SSH.", Annotations: ex},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in execInput) (*mcp.CallToolResult, any, error) {
-			return s.handleExec(ctx, in)
+	s.addToolMeta("exec", "Execute local shell command(s), persistent PTY sessions, or SSH profile targets.", "exec")
+	mcp.AddTool(s.sdk, &mcp.Tool{Name: "exec", Description: "Run shell command(s) (cmd or cmds[] concurrently), interactive PTY, or saved SSH profile (profile).", Annotations: ex},
+		func(ctx context.Context, req *mcp.CallToolRequest, in execInput) (*mcp.CallToolResult, any, error) {
+			return s.handleExec(withToolRequest(ctx, req), in)
 		})
 
 	s.addToolMeta("batch", "Run multi-tool DAG steps concurrently with optional depends_on ordering.", "exec")
 	mcp.AddTool(s.sdk, &mcp.Tool{Name: "batch", Description: "Execute multiple read/write/search/manage/exec steps concurrently with optional depends_on.", Annotations: ex},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in batchInput) (*mcp.CallToolResult, any, error) {
-			return s.handleBatch(ctx, in)
+		func(ctx context.Context, req *mcp.CallToolRequest, in batchInput) (*mcp.CallToolResult, any, error) {
+			return s.handleBatch(withToolRequest(ctx, req), in)
 		})
 }
 
@@ -382,37 +386,81 @@ func (s *Server) runTool(
 	t0 := time.Now()
 	st := s.store.Get()
 	argsJSON, _ := json.Marshal(args)
+	usage := extractUsageFromContext(ctx, len(argsJSON))
+	sshProf, sshTgt := s.auditSSHMeta(name, args)
 	auditID := s.hub.StartAudit(telemetry.AuditEntry{
-		Tool:   name,
-		Mode:   string(st.Mode),
-		Target: target,
-		Args:   string(argsJSON),
+		Tool: name, Mode: string(st.Mode), Target: target,
+		SSHProfile: sshProf, SSHTarget: sshTgt, Args: string(argsJSON), Usage: usage,
 	})
 
+	gateT0 := time.Now()
 	verdict, blocked := s.runSafetyHook(ctx, st, auditID, name, target, args, string(argsJSON), mutating, t0)
 	if blocked != nil {
 		return blocked, nil, nil
 	}
 	status, gateErr := s.enforceModeGate(ctx, st, auditID, name, target, string(argsJSON), mutating, verdict.Action == safety.ActionConfirm, previewFn, t0)
+	gateWaitMs := time.Since(gateT0).Milliseconds()
 	if gateErr != nil {
 		return gateErr, nil, nil
 	}
 
+	execT0 := time.Now()
 	out, cacheHit, err := execFn()
+	execMs := time.Since(execT0).Milliseconds()
 	s.hub.Broadcast(telemetry.Event{Type: "cache_changed", Data: s.cache.Stats()})
 	if err != nil {
-		s.finishToolError(auditID, "error", err.Error(), "", t0)
+		s.finishToolErrorWithTiming(auditID, "error", deriveDecision(st.Mode, "error", verdict), err.Error(), "", gateWaitMs, execMs, t0)
 		return errResult(err.Error()), nil, nil
 	}
+	usage.RespBytes = len(out)
 	out = telemetry.Truncate(out, st.MaxOutputChars)
 	s.hub.UpdateAudit(auditID, func(e *telemetry.AuditEntry) {
 		e.Status = status
+		e.Decision = deriveDecision(st.Mode, status, verdict)
 		e.DurationMs = time.Since(t0).Milliseconds()
+		e.GateWaitMs = gateWaitMs
+		e.ExecMs = execMs
 		e.Result = out
 		e.CacheHit = cacheHit
+		e.Usage = usage
 	})
 	injected := s.injectHostContext(ctx, out)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: injected}}}, nil, nil
+}
+
+func (s *Server) auditSSHMeta(name string, args any) (string, string) {
+	if name != "exec" || s.exec == nil {
+		return "", ""
+	}
+	ei, ok := args.(execInput)
+	if !ok || (ei.Profile == "" && ei.Host == "") {
+		return "", ""
+	}
+	return s.exec.ResolvedSSHTarget(execx.ExecParams{Profile: ei.Profile, Host: ei.Host, User: ei.User, Port: ei.Port})
+}
+
+func deriveDecision(mode config.PermissionMode, status string, v safety.Verdict) string {
+	if v.Action == safety.ActionBlock {
+		return "safety-blocked"
+	}
+	switch status {
+	case "approved":
+		if v.Action == safety.ActionConfirm {
+			return "safety-confirmed"
+		}
+		return "webui-approved"
+	case "denied":
+		return "webui-denied"
+	case "blocked_readonly", "blocked_jail", "timeout", "cancelled":
+		return status
+	}
+	if mode == config.ModeYOLO {
+		return "auto-yolo"
+	}
+	if mode == config.ModeReadOnly {
+		return "auto-readonly"
+	}
+	return "auto-read"
 }
 
 func (s *Server) injectHostContext(ctx context.Context, body string) string {
@@ -428,6 +476,9 @@ func (s *Server) injectHostContext(ctx context.Context, body string) string {
 	if banner := s.modeBannerForSession(ctx, s.store.Get().Mode); banner != "" {
 		prefix.WriteString(banner)
 		prefix.WriteByte('\n')
+	}
+	if instrBanner := s.instrBannerForSession(ctx); instrBanner != "" {
+		prefix.WriteString(instrBanner)
 	}
 	return prefix.String() + body
 }
@@ -489,7 +540,11 @@ func (s *Server) enforceModeGate(
 	}
 	status, gErr := s.gate.CheckMode(ctx, st, auditID, name, tgt, summary, prev, argsJSON, true)
 	if gErr != nil {
-		s.finishToolError(auditID, status, gErr.Error(), "Switch mode to YOLO in WebUI to run directly", started)
+		dec := "webui-denied"
+		if status != "denied" {
+			dec = status
+		}
+		s.finishToolErrorWithTiming(auditID, status, dec, gErr.Error(), "Switch mode to YOLO in WebUI to run directly", time.Since(started).Milliseconds(), 0, started)
 		return "", errResult(gErr.Error())
 	}
 	return status, nil
@@ -517,13 +572,13 @@ func (s *Server) runSafetyHook(
 		Category: v.Category, Target: target, Reason: v.Reason,
 	})
 	if v.Action == safety.ActionBlock {
-		s.finishToolError(auditID, "blocked_safety", v.Reason, v.Hint, started)
+		s.finishToolErrorWithTiming(auditID, "blocked_safety", "safety-blocked", v.Reason, v.Hint, 0, 0, started)
 		return v, errResult("blocked by safety hook (" + v.RuleID + "): " + v.Reason)
 	}
 	if v.Action == safety.ActionConfirm {
 		if mutating && st.Mode == config.ModeReadOnly {
 			msg := fmt.Sprintf("server is in read-only mode; %q is not permitted", name)
-			s.finishToolError(auditID, "blocked_readonly", msg, "", started)
+			s.finishToolErrorWithTiming(auditID, "blocked_readonly", "blocked_readonly", msg, "", 0, 0, started)
 			return v, errResult(msg)
 		}
 		dec, err := s.gate.RequestApproval(ctx, auditID, name, target, "SAFETY ESCALATION: "+v.Reason, argsJSON, argsJSON, time.Duration(st.ApprovalTimeoutSec)*time.Second)
@@ -532,7 +587,7 @@ func (s *Server) runSafetyHook(
 			if reason == "" {
 				reason = "denied by user in WebUI"
 			}
-			s.finishToolError(auditID, "denied", reason, v.Hint, started)
+			s.finishToolErrorWithTiming(auditID, "denied", "webui-denied", reason, v.Hint, time.Since(started).Milliseconds(), 0, started)
 			return v, errResult("safety approval denied: " + reason)
 		}
 	}
@@ -572,10 +627,35 @@ func (s *Server) resolveForSafety(raw string) string {
 	return res
 }
 
+func (s *Server) instrBannerForSession(ctx context.Context) string {
+	combined, _ := s.store.ResolveSystemInstructions()
+	digest := config.InstructionsDigest(combined)
+	skey := s.sessionKey(ctx)
+	s.sessMu.Lock()
+	prev, seen := s.seenInstrHash[skey]
+	if (!seen && digest == "") || (seen && prev == digest) {
+		s.sessMu.Unlock()
+		return ""
+	}
+	s.seenInstrHash[skey] = digest
+	s.sessMu.Unlock()
+	if combined == "" {
+		return "[System Instructions cleared]\n"
+	}
+	return "[System Instructions]\n" + combined + "\n"
+}
+
 func (s *Server) finishToolError(auditID, status, msg, hint string, started time.Time) {
+	s.finishToolErrorWithTiming(auditID, status, status, msg, hint, 0, 0, started)
+}
+
+func (s *Server) finishToolErrorWithTiming(auditID, status, decision, msg, hint string, gateMs, execMs int64, started time.Time) {
 	s.hub.UpdateAudit(auditID, func(e *telemetry.AuditEntry) {
 		e.Status = status
+		e.Decision = decision
 		e.DurationMs = time.Since(started).Milliseconds()
+		e.GateWaitMs = gateMs
+		e.ExecMs = execMs
 		e.Error = msg
 		e.Hint = hint
 	})
@@ -591,12 +671,36 @@ func (s *Server) buildInstructions() string {
 	if len(rules) > 0 {
 		fmt.Fprintf(&sb, "Instruction files detected (%s): read and strictly follow them.\n", strings.Join(rules, ", "))
 	}
+	if sshLine := formatSSHProfilesSummary(st.SSHProfiles); sshLine != "" {
+		sb.WriteString(sshLine)
+		sb.WriteByte('\n')
+	}
+	if custom, _ := s.store.ResolveSystemInstructions(); custom != "" {
+		sb.WriteString("[System Instructions]\n")
+		sb.WriteString(custom)
+		sb.WriteByte('\n')
+	}
 	if s.sys != nil {
 		sb.WriteString(s.sys.CompactSummary())
 		sb.WriteByte('\n')
 	}
 	sb.WriteString("AUTONOMOUS WORKFLOW RULES: Write and edit all files directly via MCP tools—NEVER paste source files, patches, or large code blocks into chat for manual copy-pasting. Use read(paths=[]), write(files=[]), exec(cmds=[]), and batch(steps=[]) to run independent operations concurrently and avoid per-turn limits. Always run build/test/audit via exec before reporting completion, and reply only with concise file paths and verified results.")
 	return sb.String()
+}
+
+func formatSSHProfilesSummary(profiles []config.SSHProfile) string {
+	if len(profiles) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		item := fmt.Sprintf("%s (%s@%s:%d)", p.Name, p.User, p.Host, p.Port)
+		if p.Description != "" {
+			item += " - " + p.Description
+		}
+		parts = append(parts, item)
+	}
+	return `SSH Profiles (use exec profile="<name>"): ` + strings.Join(parts, "; ")
 }
 
 func modeInstruction(mode config.PermissionMode) string {

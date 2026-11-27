@@ -3,6 +3,7 @@
 
 # Allowlist: tracked project files only
 !.gitignore
+!config.ini.example
 !LICENSE
 !Makefile
 !README.md

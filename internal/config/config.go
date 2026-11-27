@@ -34,43 +34,52 @@ const (
 )
 
 type Settings struct {
-	Mode               PermissionMode `json:"mode"`
-	ProjectRoot        string         `json:"project_root"`
-	RecentProjects     []string       `json:"recent_projects"`
-	FolderJail         bool           `json:"folder_jail"`
-	CacheMB            int            `json:"cache_mb"`
-	MaxConcurrency     int            `json:"max_concurrency"`
-	MaxFileSizeBytes   int64          `json:"max_file_size_bytes"`
-	MaxOutputChars     int            `json:"max_output_chars"`
-	ApprovalTimeoutSec int            `json:"approval_timeout_sec"`
-	LogLevel           string         `json:"log_level"`
-	CFToken            string         `json:"cf_token,omitempty"`
-	CFBin              string         `json:"cf_bin,omitempty"`
-	Safety             safety.Policy  `json:"safety"`
+	Mode                   PermissionMode `json:"mode"`
+	ProjectRoot            string         `json:"project_root"`
+	RecentProjects         []string       `json:"recent_projects"`
+	FolderJail             bool           `json:"folder_jail"`
+	CacheMB                int            `json:"cache_mb"`
+	MaxConcurrency         int            `json:"max_concurrency"`
+	MaxFileSizeBytes       int64          `json:"max_file_size_bytes"`
+	MaxOutputChars         int            `json:"max_output_chars"`
+	ApprovalTimeoutSec     int            `json:"approval_timeout_sec"`
+	LogLevel               string         `json:"log_level"`
+	CFToken                string         `json:"cf_token,omitempty"`
+	CFBin                  string         `json:"cf_bin,omitempty"`
+	Safety                 safety.Policy  `json:"safety"`
+	SSHProfiles            []SSHProfile   `json:"ssh_profiles,omitempty"`
+	SystemInstructionsFile string         `json:"system_instructions_file,omitempty"`
+	SystemInstructionsText string         `json:"system_instructions_text,omitempty"`
 }
 
 type LoadOptions struct {
-	ProjectDir     string
-	ModeOverride   string
-	TokenOverride  string
-	RotateToken    bool
-	FolderJail     *bool
-	CacheMB        int
-	MaxConcurrency int
-	MaxOutChars    int
-	LogLevel       string
-	CFToken        string
-	CFBin          string
+	ConfigPath             string
+	ProjectDir             string
+	ModeOverride           string
+	TokenOverride          string
+	RotateToken            bool
+	FolderJail             *bool
+	CacheMB                int
+	MaxConcurrency         int
+	MaxOutChars            int
+	LogLevel               string
+	CFToken                string
+	CFBin                  string
+	SystemInstructionsFile string
+	SystemInstructionsText string
 }
 
 type Store struct {
-	mu       sync.RWMutex
-	homeDir  string
-	cfgFile  string
-	tokFile  string
-	token    string
-	settings Settings
-	onChange func(Settings)
+	mu         sync.RWMutex
+	homeDir    string
+	cfgFile    string
+	tokFile    string
+	iniFile    string
+	iniToken   string
+	iniRuntime RuntimeFlags
+	token      string
+	settings   Settings
+	onChange   func(Settings)
 }
 
 // ParseMode normalizes mode aliases (auto->yolo, perma->permission).
@@ -132,10 +141,7 @@ func Load(opts LoadOptions) (*Store, error) {
 		},
 	}
 	s.loadPersisted()
-	if err := s.applyOverrides(opts); err != nil {
-		return nil, err
-	}
-	if err := s.initToken(opts.RotateToken, opts.TokenOverride); err != nil {
+	if err := s.applyINIAndOverrides(opts, homeDir); err != nil {
 		return nil, err
 	}
 	target := opts.ProjectDir
@@ -149,6 +155,25 @@ func Load(opts LoadOptions) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func (s *Store) applyINIAndOverrides(opts LoadOptions, homeDir string) error {
+	if iniPath, found, err := resolveConfigINIPath(opts.ConfigPath, homeDir); err != nil {
+		return err
+	} else if found {
+		s.iniFile = iniPath
+		if err := s.loadINIFile(iniPath); err != nil {
+			return err
+		}
+	}
+	if err := s.applyOverrides(opts); err != nil {
+		return err
+	}
+	tokOverride := opts.TokenOverride
+	if tokOverride == "" {
+		tokOverride = s.iniToken
+	}
+	return s.initToken(opts.RotateToken, tokOverride)
 }
 
 func (s *Store) loadPersisted() {
@@ -170,6 +195,12 @@ func (s *Store) loadPersisted() {
 		s.settings.RecentProjects = loaded.RecentProjects
 	}
 	s.settings.FolderJail = loaded.FolderJail
+	var keyMap map[string]json.RawMessage
+	if json.Unmarshal(raw, &keyMap) == nil {
+		if _, ok := keyMap["safety"]; ok {
+			s.settings.Safety = loaded.Safety
+		}
+	}
 	s.applyPersistedLimits(loaded)
 }
 
@@ -194,6 +225,11 @@ func (s *Store) applyPersistedLimits(loaded Settings) {
 	}
 	s.settings.CFToken = loaded.CFToken
 	s.settings.CFBin = loaded.CFBin
+	if len(loaded.SSHProfiles) > 0 {
+		s.settings.SSHProfiles = normalizePersistedProfiles(loaded.SSHProfiles)
+	}
+	s.settings.SystemInstructionsFile = strings.TrimSpace(loaded.SystemInstructionsFile)
+	s.settings.SystemInstructionsText = loaded.SystemInstructionsText
 }
 
 func (s *Store) applyOverrides(opts LoadOptions) error {
@@ -233,6 +269,12 @@ func (s *Store) applyTunnelOverrides(opts LoadOptions) {
 	if opts.CFBin != "" {
 		s.settings.CFBin = opts.CFBin
 	}
+	if opts.SystemInstructionsFile != "" {
+		s.settings.SystemInstructionsFile = strings.TrimSpace(opts.SystemInstructionsFile)
+	}
+	if opts.SystemInstructionsText != "" {
+		s.settings.SystemInstructionsText = opts.SystemInstructionsText
+	}
 }
 
 func (s *Store) initToken(rotate bool, override string) error {
@@ -256,8 +298,10 @@ func (s *Store) initToken(rotate bool, override string) error {
 	return os.WriteFile(s.tokFile, []byte(s.token+"\n"), 0o600)
 }
 
-func (s *Store) HomeDir() string { return s.homeDir }
-func (s *Store) Token() string   { return s.token }
+func (s *Store) HomeDir() string          { return s.homeDir }
+func (s *Store) Token() string            { return s.token }
+func (s *Store) ConfigINIPath() string    { return s.iniFile }
+func (s *Store) INIRuntime() RuntimeFlags { return s.iniRuntime }
 
 func (s *Store) Get() Settings {
 	s.mu.RLock()
@@ -265,12 +309,13 @@ func (s *Store) Get() Settings {
 	return s.snapshotLocked()
 }
 
-// Redacted returns a UI-safe Settings copy without exposing CFToken.
+// Redacted returns a UI-safe Settings copy without exposing CFToken or SSH secrets.
 func (s *Store) Redacted() Settings {
 	cp := s.Get()
 	if cp.CFToken != "" {
 		cp.CFToken = "[configured]"
 	}
+	cp.SSHProfiles = redactProfiles(cp.SSHProfiles)
 	return cp
 }
 
@@ -399,6 +444,7 @@ func (s *Store) RelOf(resolved string) string {
 func (s *Store) snapshotLocked() Settings {
 	cp := s.settings
 	cp.RecentProjects = slices.Clone(s.settings.RecentProjects)
+	cp.SSHProfiles = slices.Clone(s.settings.SSHProfiles)
 	return cp
 }
 

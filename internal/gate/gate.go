@@ -97,12 +97,26 @@ func (m *Manager) RequestApproval(
 
 	select {
 	case dec := <-item.ch:
+		m.logDecision(id, item.req.Tool, dec, time.Since(item.req.CreatedAt))
 		return dec, nil
 	case <-timer.C:
+		m.logDecision(id, item.req.Tool, Decision{Approved: false, Reason: "approval timed out"}, time.Since(item.req.CreatedAt))
 		return Decision{Approved: false, Reason: "approval timed out"}, context.DeadlineExceeded
 	case <-ctx.Done():
+		m.logDecision(id, item.req.Tool, Decision{Approved: false, Reason: "request cancelled"}, time.Since(item.req.CreatedAt))
 		return Decision{Approved: false, Reason: "request cancelled"}, ctx.Err()
 	}
+}
+
+func (m *Manager) logDecision(id, tool string, dec Decision, wait time.Duration) {
+	if m.hub == nil {
+		return
+	}
+	if dec.Approved {
+		m.hub.Log(telemetry.LevelInfo, "GATE", "+++ approved id=%s tool=%s (%dms)", id, tool, wait.Milliseconds())
+		return
+	}
+	m.hub.Log(telemetry.LevelWarn, "GATE", "--- denied id=%s tool=%s reason=%q (%dms)", id, tool, dec.Reason, wait.Milliseconds())
 }
 
 func (m *Manager) Decide(id string, dec Decision) error {

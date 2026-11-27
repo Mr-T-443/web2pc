@@ -16,6 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"web2pc/internal/config"
+	"web2pc/internal/telemetry"
+
 	"github.com/aymanbagabas/go-pty"
 )
 
@@ -23,7 +26,11 @@ const (
 	maxLogBytes       = 250_000
 	defaultTimeoutSec = 120
 	maxTimeoutSec     = 600
+	defaultTermCols   = 120
+	defaultTermRows   = 40
 )
+
+type ProfileLookup func(name string) (config.SSHProfile, bool)
 
 type ExecParams struct {
 	Cmd        string `json:"cmd,omitempty"`
@@ -34,11 +41,13 @@ type ExecParams struct {
 	WaitMs     int    `json:"wait_ms,omitempty"`
 	PTY        *bool  `json:"pty,omitempty"`
 	Dir        string `json:"dir,omitempty"`
-	// Optional SSH target parameters
+	// Named SSH profile or optional ad-hoc SSH target parameters
+	Profile         string `json:"profile,omitempty"`
 	Host            string `json:"host,omitempty"`
 	User            string `json:"user,omitempty"`
 	Port            int    `json:"port,omitempty"`
 	Password        string `json:"password,omitempty"`
+	Passphrase      string `json:"passphrase,omitempty"`
 	KeyPath         string `json:"key_path,omitempty"`
 	InsecureHostKey bool   `json:"insecure_host_key,omitempty"`
 }
@@ -46,6 +55,7 @@ type ExecParams struct {
 type SessionSnapshot struct {
 	ID        string    `json:"id"`
 	Kind      string    `json:"kind"` // pty | pipe | ssh
+	Profile   string    `json:"profile,omitempty"`
 	Command   string    `json:"command"`
 	Host      string    `json:"host,omitempty"`
 	Status    string    `json:"status"` // running | exited | stopped
@@ -86,10 +96,17 @@ func (r *ringBuffer) Tail(n int) string {
 	return string(r.buf[len(r.buf)-n:])
 }
 
+func (r *ringBuffer) Snapshot() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.buf)
+}
+
 type sessionEntry struct {
 	mu        sync.Mutex
 	id        string
 	kind      string
+	profile   string
 	command   string
 	host      string
 	status    string
@@ -98,21 +115,71 @@ type sessionEntry struct {
 	readPos   int
 	log       ringBuffer
 	stdin     io.WriteCloser
+	resizer   func(cols, rows int) error
 	closer    func()
+	subs      map[uint64]chan []byte
+	subSeq    uint64
+}
+
+func (se *sessionEntry) Write(p []byte) (int, error) {
+	_, _ = se.log.Write(p)
+	se.mu.Lock()
+	for _, ch := range se.subs {
+		cp := slices.Clone(p)
+		select {
+		case ch <- cp:
+		default:
+		}
+	}
+	se.mu.Unlock()
+	return len(p), nil
 }
 
 type Manager struct {
-	mu       sync.RWMutex
-	sessions map[string]*sessionEntry
-	seq      atomic.Uint64
-	onChange func()
+	mu             sync.RWMutex
+	sessions       map[string]*sessionEntry
+	seq            atomic.Uint64
+	onChange       func()
+	hub            *telemetry.Hub
+	profileLookup  ProfileLookup
+	knownHostsPath string
+	pool           *sshPool
 }
 
 func NewManager(onChange func()) *Manager {
 	return &Manager{
 		sessions: make(map[string]*sessionEntry),
 		onChange: onChange,
+		pool:     newSSHPool(),
 	}
+}
+
+// ConfigureSSH injects telemetry, saved SSH profile lookup, and app-local known_hosts storage.
+func (m *Manager) ConfigureSSH(hub *telemetry.Hub, knownHostsPath string, lookup ProfileLookup) {
+	m.mu.Lock()
+	m.hub = hub
+	m.knownHostsPath = knownHostsPath
+	m.profileLookup = lookup
+	m.mu.Unlock()
+}
+
+func (m *Manager) logSSH(lvl telemetry.Level, format string, args ...any) {
+	m.mu.RLock()
+	hub := m.hub
+	m.mu.RUnlock()
+	if hub != nil {
+		hub.Log(lvl, "SSH", format, args...)
+	}
+}
+
+// ResolvedSSHTarget returns any resolved SSH profile name and user@host:port target for audit telemetry.
+func (m *Manager) ResolvedSSHTarget(p ExecParams) (string, string) {
+	resolved, err := m.resolveSSHParams(p)
+	if err != nil || resolved.Host == "" {
+		return strings.TrimSpace(p.Profile), strings.TrimSpace(p.Host)
+	}
+	u, hp := parseSSHTarget(resolved.User, resolved.Host, resolved.Port)
+	return resolved.Profile, u + "@" + hp
 }
 
 func (m *Manager) Execute(ctx context.Context, p ExecParams, defaultDir string) (string, error) {
@@ -120,10 +187,61 @@ func (m *Manager) Execute(ctx context.Context, p ExecParams, defaultDir string) 
 	if action == "" {
 		action = "run"
 	}
-	if p.Host != "" && (action == "run" || action == "start") {
-		return m.execSSH(ctx, action, p)
+	if action == "run" || action == "start" {
+		resolved, err := m.resolveSSHParams(p)
+		if err != nil {
+			return "", err
+		}
+		if resolved.Host != "" {
+			return m.execSSH(ctx, action, resolved)
+		}
 	}
 	return m.executeLocal(ctx, action, p, defaultDir)
+}
+
+func (m *Manager) resolveSSHParams(p ExecParams) (ExecParams, error) {
+	name := strings.TrimSpace(p.Profile)
+	if name == "" {
+		return p, nil
+	}
+	m.mu.RLock()
+	lookup := m.profileLookup
+	m.mu.RUnlock()
+	if lookup == nil {
+		return p, fmt.Errorf("SSH profile %q cannot be resolved (profile store not configured)", name)
+	}
+	prof, ok := lookup(name)
+	if !ok {
+		return p, fmt.Errorf("unknown SSH profile %q", name)
+	}
+	return mergeExecProfile(p, prof), nil
+}
+
+func mergeExecProfile(p ExecParams, prof config.SSHProfile) ExecParams {
+	out := p
+	out.Profile = prof.Name
+	if out.Host == "" {
+		out.Host = prof.Host
+	}
+	if out.User == "" {
+		out.User = prof.User
+	}
+	if out.Port <= 0 {
+		out.Port = prof.Port
+	}
+	if out.KeyPath == "" {
+		out.KeyPath = prof.KeyPath
+	}
+	if out.Passphrase == "" {
+		out.Passphrase = prof.Passphrase
+	}
+	if out.Password == "" {
+		out.Password = prof.Password
+	}
+	if !out.InsecureHostKey {
+		out.InsecureHostKey = prof.InsecureHostKey
+	}
+	return out
 }
 
 func (m *Manager) executeLocal(ctx context.Context, action string, p ExecParams, defaultDir string) (string, error) {
@@ -131,7 +249,7 @@ func (m *Manager) executeLocal(ctx context.Context, action string, p ExecParams,
 	case "run":
 		return m.runOnce(ctx, p, defaultDir)
 	case "start":
-		return m.startLocalSession(p, defaultDir)
+		return m.startLocalSession(p, defaultDir, defaultTermCols, defaultTermRows)
 	case "send":
 		return m.sendToSession(p.ID, p.Input, p.WaitMs)
 	case "read":
@@ -143,6 +261,85 @@ func (m *Manager) executeLocal(ctx context.Context, action string, p ExecParams,
 	default:
 		return "", fmt.Errorf("unknown exec action %q (use run, start, send, read, list, kill)", action)
 	}
+}
+
+// StartWebSession starts an interactive local PTY or SSH profile shell for the WebUI terminal.
+func (m *Manager) StartWebSession(ctx context.Context, target, profileName, dir string, cols, rows int) (SessionSnapshot, error) {
+	cols, rows = clampTermSize(cols, rows)
+	if strings.EqualFold(target, "ssh") || profileName != "" {
+		p, err := m.resolveSSHParams(ExecParams{Profile: profileName, Action: "start"})
+		if err != nil {
+			return SessionSnapshot{}, err
+		}
+		if p.Host == "" {
+			return SessionSnapshot{}, errors.New("SSH profile is required")
+		}
+		se, _, err := m.dialAndStartSSHShell(ctx, p, cols, rows, 0)
+		if err != nil {
+			return SessionSnapshot{}, err
+		}
+		return se.snapshot(), nil
+	}
+	command := defaultInteractiveShell()
+	snap, _, err := m.startPTYSession(command, dir, 0, cols, rows)
+	if err == nil {
+		return snap, nil
+	}
+	snap, _, err = m.startPipeSession(command, dir, 0)
+	return snap, err
+}
+
+// SubscribeSession replays buffered output and opens a live output stream for a session.
+func (m *Manager) SubscribeSession(id string) ([]byte, <-chan []byte, func(), SessionSnapshot, error) {
+	se, err := m.lookup(id)
+	if err != nil {
+		return nil, nil, nil, SessionSnapshot{}, err
+	}
+	ch := make(chan []byte, 128)
+	se.mu.Lock()
+	if se.subs == nil {
+		se.subs = make(map[uint64]chan []byte)
+	}
+	se.subSeq++
+	sid := se.subSeq
+	se.subs[sid] = ch
+	se.mu.Unlock()
+	replay := se.log.Snapshot()
+	unsub := func() {
+		se.mu.Lock()
+		if existing, ok := se.subs[sid]; ok {
+			delete(se.subs, sid)
+			close(existing)
+		}
+		se.mu.Unlock()
+	}
+	return replay, ch, unsub, se.snapshot(), nil
+}
+
+// WriteInput forwards raw terminal keystrokes into a running session without delay.
+func (m *Manager) WriteInput(id, data string) error {
+	se, err := m.lookup(id)
+	if err != nil {
+		return err
+	}
+	if se.stdin == nil {
+		return fmt.Errorf("session %s does not accept stdin", id)
+	}
+	_, err = io.WriteString(se.stdin, data)
+	return err
+}
+
+// Resize updates the PTY dimensions of an active local or SSH terminal session.
+func (m *Manager) Resize(id string, cols, rows int) error {
+	se, err := m.lookup(id)
+	if err != nil {
+		return err
+	}
+	if se.resizer == nil {
+		return nil
+	}
+	c, r := clampTermSize(cols, rows)
+	return se.resizer(c, r)
 }
 
 func (m *Manager) runOnce(ctx context.Context, p ExecParams, defaultDir string) (string, error) {
@@ -176,7 +373,7 @@ func (m *Manager) runOnce(ctx context.Context, p ExecParams, defaultDir string) 
 	return fmt.Sprintf("Exit code: %d\n\n%s", code, txt), nil
 }
 
-func (m *Manager) startLocalSession(p ExecParams, defaultDir string) (string, error) {
+func (m *Manager) startLocalSession(p ExecParams, defaultDir string, cols, rows int) (string, error) {
 	command := strings.TrimSpace(p.Cmd)
 	if command == "" {
 		command = defaultInteractiveShell()
@@ -187,7 +384,7 @@ func (m *Manager) startLocalSession(p ExecParams, defaultDir string) (string, er
 	}
 	usePTY := p.PTY == nil || *p.PTY
 	if usePTY {
-		if snap, out, err := m.startPTYSession(command, dir, p.WaitMs); err == nil {
+		if snap, out, err := m.startPTYSession(command, dir, p.WaitMs, cols, rows); err == nil {
 			return fmt.Sprintf("Started PTY session %s (%s)\n\n%s", snap.ID, command, out), nil
 		}
 	}
@@ -198,12 +395,13 @@ func (m *Manager) startLocalSession(p ExecParams, defaultDir string) (string, er
 	return fmt.Sprintf("Started pipe session %s (%s)\n\n%s", snap.ID, command, out), nil
 }
 
-func (m *Manager) startPTYSession(command, dir string, waitMs int) (SessionSnapshot, string, error) {
+func (m *Manager) startPTYSession(command, dir string, waitMs, cols, rows int) (SessionSnapshot, string, error) {
 	pt, err := pty.New()
 	if err != nil {
 		return SessionSnapshot{}, "", err
 	}
-	_ = pt.Resize(120, 40)
+	cols, rows = clampTermSize(cols, rows)
+	_ = pt.Resize(cols, rows)
 	shell, args := shellArgs(command)
 	cmd := pt.Command(shell, args...)
 	cmd.Dir = dir
@@ -220,6 +418,7 @@ func (m *Manager) startPTYSession(command, dir string, waitMs int) (SessionSnaps
 		status:    "running",
 		startedAt: time.Now(),
 		stdin:     pt,
+		resizer:   func(c, r int) error { return pt.Resize(c, r) },
 		closer: func() {
 			_ = pt.Close()
 			if cmd.Process != nil {
@@ -228,16 +427,16 @@ func (m *Manager) startPTYSession(command, dir string, waitMs int) (SessionSnaps
 		},
 	}
 	m.registerSession(se)
-	go func() {
-		_, _ = io.Copy(&se.log, pt)
-	}()
+	go func() { _, _ = io.Copy(se, pt) }()
 	go func() {
 		err := cmd.Wait()
 		_ = pt.Close()
 		m.finishSession(se, extractExitCode(err))
 	}()
 
-	time.Sleep(clampWait(waitMs))
+	if waitMs >= 0 {
+		time.Sleep(clampWait(waitMs))
+	}
 	out, _ := m.drainNew(se)
 	return se.snapshot(), out, nil
 }
@@ -261,8 +460,8 @@ func (m *Manager) startPipeSession(command, dir string, waitMs int) (SessionSnap
 			killProcessTree(cmd)
 		},
 	}
-	cmd.Stdout = &se.log
-	cmd.Stderr = &se.log
+	cmd.Stdout = se
+	cmd.Stderr = se
 	if err := cmd.Start(); err != nil {
 		return SessionSnapshot{}, "", err
 	}
@@ -322,6 +521,13 @@ func (m *Manager) Kill(id string) error {
 	return nil
 }
 
+// EvictSSHProfile closes any pooled SSH clients when profile settings change.
+func (m *Manager) EvictSSHProfile(name string) {
+	if m.pool != nil {
+		m.pool.evictProfile(name)
+	}
+}
+
 func (m *Manager) StopAll() {
 	m.mu.RLock()
 	list := make([]*sessionEntry, 0, len(m.sessions))
@@ -333,6 +539,9 @@ func (m *Manager) StopAll() {
 		if s.closer != nil {
 			s.closer()
 		}
+	}
+	if m.pool != nil {
+		m.pool.closeAll()
 	}
 }
 
@@ -395,6 +604,7 @@ func (se *sessionEntry) snapshot() SessionSnapshot {
 	return SessionSnapshot{
 		ID:        se.id,
 		Kind:      se.kind,
+		Profile:   se.profile,
 		Command:   se.command,
 		Host:      se.host,
 		Status:    se.status,
@@ -435,8 +645,7 @@ func sanitizedEnv() []string {
 	raw := os.Environ()
 	out := make([]string, 0, len(raw))
 	for _, kv := range raw {
-		if strings.HasPrefix(kv, "WEB2PC_TOKEN=") ||
-			strings.HasPrefix(kv, "WEB2PC_CF_TOKEN=") {
+		if strings.HasPrefix(kv, "WEB2PC_TOKEN=") || strings.HasPrefix(kv, "WEB2PC_CF_TOKEN=") {
 			continue
 		}
 		out = append(out, kv)
@@ -484,6 +693,16 @@ func clampWait(ms int) time.Duration {
 		return 10 * time.Second
 	}
 	return time.Duration(ms) * time.Millisecond
+}
+
+func clampTermSize(cols, rows int) (int, int) {
+	if cols < 20 || cols > 500 {
+		cols = defaultTermCols
+	}
+	if rows < 10 || rows > 200 {
+		rows = defaultTermRows
+	}
+	return cols, rows
 }
 
 func formatSessionList(list []SessionSnapshot) string {

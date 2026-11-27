@@ -200,8 +200,8 @@ func (s *Server) runSingleExec(ctx context.Context, in execInput) (*mcp.CallTool
 	p := execx.ExecParams{
 		Cmd: in.Cmd, Action: in.Action, ID: in.ID, Input: in.Input,
 		TimeoutSec: in.TimeoutSec, WaitMs: in.WaitMs, PTY: in.PTY, Dir: in.Dir,
-		Host: in.Host, User: in.User, Port: in.Port, Password: in.Password,
-		KeyPath: in.KeyPath, InsecureHostKey: in.InsecureHostKey,
+		Profile: in.Profile, Host: in.Host, User: in.User, Port: in.Port,
+		Password: in.Password, KeyPath: in.KeyPath, InsecureHostKey: in.InsecureHostKey,
 	}
 	act := strings.ToLower(strings.TrimSpace(in.Action))
 	mut := act != "read" && act != "list"
@@ -250,7 +250,7 @@ func (s *Server) execBatchCommands(ctx context.Context, in execInput) (string, b
 		st := time.Now()
 		out, err := s.exec.Execute(c, execx.ExecParams{
 			Cmd: cmd, TimeoutSec: in.TimeoutSec, Dir: in.Dir,
-			Host: in.Host, User: in.User, Port: in.Port,
+			Profile: in.Profile, Host: in.Host, User: in.User, Port: in.Port,
 			Password: in.Password, KeyPath: in.KeyPath, InsecureHostKey: in.InsecureHostKey,
 		}, s.store.Get().ProjectRoot)
 		return cmdRes{cmd: cmd, out: out, err: err, ms: time.Since(st).Milliseconds()}

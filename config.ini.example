@@ -1,0 +1,65 @@
+# Web2PC Configuration Template
+# Copy to ./config.ini (project-local) or ~/.web2pc/config.ini (global),
+# or pass explicitly via: web2pc -config /path/to/config.ini
+#
+# Precedence: CLI flags > config.ini > ~/.web2pc/config.json > defaults
+
+[server]
+port = 9494
+# project_root = /path/to/project
+# mode = yolo                 # yolo | permission | readonly
+cache_mb = 64
+max_concurrency = 8           # range 1-32
+max_file_size_bytes = 10485760
+max_output_chars = 40000
+approval_timeout_sec = 120
+log_level = info              # trace | debug | info | warn | error
+log_json = false
+# log_file = ~/.web2pc/web2pc.log
+quiet = false
+no_open = false
+stdio = false
+
+[security]
+folder_jail = false
+# token =
+# token_env = WEB2PC_TOKEN
+
+[tunnel]
+# Optional Cloudflare Named Tunnel token (leave blank for Quick Tunnel)
+# cf_token =
+# cf_token_env = WEB2PC_CF_TOKEN
+# cf_bin = /usr/local/bin/cloudflared
+
+[instructions]
+# Both options work independently and combine automatically when both are set.
+# file = GEMINI.md
+# text = "Always run make test before reporting completion."
+
+[safety]
+enabled = true
+block_destructive = true
+block_system_paths = true
+block_credentials = true
+escalate_high_risk = true
+strict_git = true
+
+# Named SSH profiles (used via WebUI terminal or MCP exec profile="<name>").
+# Add as many [ssh.<name>] sections as needed.
+#
+# [ssh.openwrt]
+# host = 192.168.1.1
+# port = 22
+# user = root
+# key_path = ~/.ssh/id_ed25519
+# passphrase_env = OPENWRT_KEY_PASS
+# password_env = OPENWRT_SSH_PASS
+# insecure_host_key = false
+# description = OpenWrt router (16MB flash / 128MB RAM)
+#
+# [ssh.pi]
+# host = 192.168.1.50
+# port = 22
+# user = pi
+# key_path = ~/.ssh/id_ed25519
+# description = Raspberry Pi node

@@ -176,3 +176,70 @@ func TestClientEphemeralPortDedup(t *testing.T) {
 		t.Fatalf("expected deduplicated clients, got %d", len(srv.hub.ListClients()))
 	}
 }
+
+func TestSystemInstructionsAndProviderUsageExtraction(t *testing.T) {
+	srv, st := newTestMCPServer(t)
+	if err := st.UpsertSSHProfile(config.SSHProfileUpdate{SSHProfile: config.SSHProfile{
+		Name: "pi-lab", Host: "10.0.0.5", User: "pi", Description: "edge node", Password: "do-not-leak-password",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSystemInstructions("", "Rule Alpha: prefer concise outputs."); err != nil {
+		t.Fatal(err)
+	}
+
+	initResp := rpcPost(t, srv, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test-client","version":"1.0"}}}`)
+	instr := initResp["result"].(map[string]any)["instructions"].(string)
+	assertInitializeInstructions(t, instr)
+	assertDynamicSystemInstructions(t, srv, st)
+	assertExtractedAuditUsage(t, srv.hub.ListAudit())
+}
+
+func assertInitializeInstructions(t *testing.T, instr string) {
+	t.Helper()
+	if !strings.Contains(instr, "Rule Alpha") || !strings.Contains(instr, `pi-lab (pi@10.0.0.5:22) - edge node`) {
+		t.Fatalf("instructions missing expected content: %q", instr)
+	}
+	if strings.Contains(instr, "do-not-leak-password") {
+		t.Fatalf("secret password leaked in initialize instructions")
+	}
+}
+
+func assertDynamicSystemInstructions(t *testing.T, srv *Server, st *config.Store) {
+	t.Helper()
+	r1 := rpcPost(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"."},"_meta":{"model":"test-model","usage":{"input_tokens":120,"output_tokens":30,"total_tokens":150,"cost_usd":0.0012}}}}`)
+	txt1 := r1["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(txt1, "Rule Alpha") {
+		t.Fatalf("expected custom system instructions injected on first call, got %q", txt1)
+	}
+	r2 := rpcPost(t, srv, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"path":"."}}}`)
+	txt2 := r2["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if strings.Contains(txt2, "Rule Alpha") {
+		t.Fatalf("expected zero repeated custom instructions on unchanged call, got %q", txt2)
+	}
+	if err := st.SetSystemInstructions("", "Rule Beta: updated live."); err != nil {
+		t.Fatal(err)
+	}
+	r3 := rpcPost(t, srv, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read","arguments":{"path":"."}}}`)
+	txt3 := r3["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(txt3, "Rule Beta") {
+		t.Fatalf("expected updated system instructions mid-session, got %q", txt3)
+	}
+}
+
+func assertExtractedAuditUsage(t *testing.T, aud []telemetry.AuditEntry) {
+	t.Helper()
+	if len(aud) != 3 {
+		t.Fatalf("expected 3 audit entries, got %d", len(aud))
+	}
+	firstCall := aud[2]
+	if firstCall.Usage.InputTokens == nil || *firstCall.Usage.InputTokens != 120 {
+		t.Fatalf("expected extracted InputTokens=120, got %+v", firstCall.Usage)
+	}
+	if firstCall.Usage.CostUSD == nil || *firstCall.Usage.CostUSD != 0.0012 {
+		t.Fatalf("expected extracted CostUSD=0.0012, got %+v", firstCall.Usage)
+	}
+	if aud[0].Usage.InputTokens != nil || aud[0].Usage.RespBytes == 0 {
+		t.Fatalf("expected nil tokens and non-zero RespBytes when provider omits _meta, got %+v", aud[0].Usage)
+	}
+}

@@ -1,9 +1,14 @@
 package webui
 
 import (
+	"bytes"
+	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"web2pc/internal/auth"
 	"web2pc/internal/cache"
@@ -16,9 +21,11 @@ import (
 	"web2pc/internal/sysinfo"
 	"web2pc/internal/telemetry"
 	"web2pc/internal/tunnel"
+
+	"github.com/gorilla/websocket"
 )
 
-func newTestWebUI(t *testing.T) (http.Handler, string) {
+func newTestWebUIOnPort(t *testing.T, port int) (http.Handler, string) {
 	t.Helper()
 	home := t.TempDir()
 	proj := t.TempDir()
@@ -34,12 +41,16 @@ func newTestWebUI(t *testing.T) (http.Handler, string) {
 	em := execx.NewManager(nil)
 	t.Cleanup(em.StopAll)
 	gm := gate.NewManager(hub)
-	tm := tunnel.NewManager(home, 9494, "", "", nil)
+	tm := tunnel.NewManager(home, port, "", "", nil)
 	am := auth.NewManager(home, "tok123", func(r *http.Request) string { return "http://127.0.0.1:9494" })
 	eval := safety.NewEvaluator(home, safety.DefaultPolicy())
 	sysCol := sysinfo.NewCollector()
 	ms := mcpserver.New(st, hub, c, fsSvc, em, gm, am, eval, sysCol)
-	return NewServer(9494, st, hub, c, gm, em, tm, am, ms, eval, sysCol).Handler(), am.AdminSecret()
+	return NewServer(port, st, hub, c, gm, em, tm, am, ms, eval, sysCol).Handler(), am.AdminSecret()
+}
+
+func newTestWebUI(t *testing.T) (http.Handler, string) {
+	return newTestWebUIOnPort(t, 9494)
 }
 
 func TestRouterSecurityAndEndpoints(t *testing.T) {
@@ -96,5 +107,85 @@ func TestRouterSecurityAndEndpoints(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s /mcp/tok123 status=%d", m, rec.Code)
 		}
+	}
+
+	// Vendor xterm assets served cleanly on loopback & blocked externally
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/static/vendor/xterm.min.js", nil)
+	req.Host = "127.0.0.1:9494"
+	req.RemoteAddr = "127.0.0.1:55555"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() < 10_000 {
+		t.Fatalf("expected embedded xterm.min.js, status=%d len=%d", rec.Code, rec.Body.Len())
+	}
+}
+
+func TestSSHProfileAPIInstructionsAndTerminalWebSocket(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	h, admin := newTestWebUIOnPort(t, port)
+	ts := httptest.NewUnstartedServer(h)
+	ts.Listener = ln
+	ts.Start()
+	defer ts.Close()
+	hostPort := strings.TrimPrefix(ts.URL, "http://")
+
+	postJSON := func(path, payload string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewBufferString(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Web2Pc-Admin", admin)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	resp := postJSON("/api/ssh/profiles", `{"name":"router","host":"192.168.1.1","port":22,"user":"root","password":"secret"}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/ssh/profiles status=%d", resp.StatusCode)
+	}
+
+	resp = postJSON("/api/instructions", `{"file":"","text":"Follow OpenWrt best practices."}`)
+	var instrRes map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&instrRes)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || int(instrRes["instructions_chars"].(float64)) == 0 {
+		t.Fatalf("POST /api/instructions failed: %d %+v", resp.StatusCode, instrRes)
+	}
+
+	// Start local terminal session and connect over WebSocket
+	resp = postJSON("/api/sessions/start", `{"target":"local","cols":90,"rows":30}`)
+	var startRes struct {
+		Session execx.SessionSnapshot `json:"session"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&startRes)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || startRes.Session.ID == "" {
+		t.Fatalf("POST /api/sessions/start failed: status=%d %+v", resp.StatusCode, startRes)
+	}
+
+	wsURL := "ws://" + hostPort + "/api/ws/terminal?admin=" + admin + "&id=" + startRes.Session.ID
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]any{"type": "resize", "cols": 100, "rows": 35})
+	_ = conn.WriteJSON(map[string]any{"type": "input", "data": "echo ws-ok-77\n"})
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var acc strings.Builder
+	for !strings.Contains(acc.String(), "ws-ok-77") {
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ws read error before seeing output (got %q): %v", acc.String(), err)
+		}
+		acc.Write(msg)
 	}
 }

@@ -61,5 +61,5 @@ audit:
 ifeq ($(LIZARD),)
 	$(error "lizard not found in PATH — install lizard to run complexity audit")
 endif
-	$(LIZARD) -C 10 -w cmd/ internal/
+	$(LIZARD) -C 10 -w -x "*/vendor/*" cmd/ internal/
 	$(GO) vet ./...

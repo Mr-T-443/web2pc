@@ -9,15 +9,29 @@
 ## What it can do
 
 - **Full local coding agent from any Web AI:** Works with **Google Gemini**, **ChatGPT**, **Claude Web**, and desktop MCP clients (`--stdio`).
-- **5 versatile tools** (minimal token overhead, no choice fatigue):
-  - `read` — read file line ranges, list directories, render ASCII trees, inspect metadata/SHA-256, diff files/`HEAD`, or SSRF-safe `https://` fetch.
-  - `write` — atomic full-file writes, search-and-replace (`old`/`new` or batch `edits`), line-range patches, `append`, and `dry_run` diffs.
+- **6 versatile tools** (minimal token overhead, no choice fatigue):
+  - `read` — read file(s) (`path` or concurrent `paths[]`), list directories, render ASCII trees, inspect metadata/SHA-256, diff files/`HEAD`, or SSRF-safe `https://` fetch.
+  - `write` — atomic full-file write(s) (`path` or concurrent `files[]`), search-and-replace (`old`/`new` or batch `edits`), line-range patches, `append`, and `dry_run` diffs.
   - `search` — parallel content grep (literal/regex), glob filters, context lines, and filename search.
   - `manage` — `mkdir`, `mv`, `cp`, `rm`, `git`, and workspace `pwd`/`cd`.
-  - `exec` — direct shell execution, persistent cross-platform PTY sessions (`go-pty` with pipe fallback), and built-in SSH client (`x/crypto/ssh`).
+  - `exec` — direct shell command(s) (`cmd` or concurrent `cmds[]`), persistent PTY sessions, and pooled SSH client (`x/crypto/ssh`) supporting saved `profile` targets.
+  - `batch` — dependency-aware DAG execution (`steps[]` with `depends_on`) across `read`/`write`/`search`/`manage`/`exec`.
 - **Cloudflare Tunnel only:** Auto-provisions `cloudflared` (or uses `PATH` / `-cf-bin`) with automatic backoff restarts; supports Quick Tunnels (`trycloudflare.com`) and static Named Tunnels (`-cf-token`).
 - **Fast `fsnotify` LRU cache:** Caches files, line slices, directory listings, and workspace trees with real-time OS file watching and hit/miss/latency metrics.
-- **Live WebUI (`http://127.0.0.1:9494/`):** Local-only SSE dashboard showing connected clients, active sessions, tool metrics, cache performance, execution history, live logs, and 1-click mode switching (`yolo` / `permission` / `readonly`).
+- **Live WebUI (`http://127.0.0.1:9494/`):** Local-only SSE dashboard with SSH profile manager, embedded `xterm.js` interactive local/SSH terminal, custom System Instructions editor, Execution History (`[All]` filter + provider usage/cost & timing), verbose server logs, and 1-click mode switching (`yolo` / `permission` / `readonly`).
+
+---
+
+## Configuration (`config.ini` & `~/.web2pc/config.json`)
+
+Run `web2pc conf` to create and open `~/.web2pc/config.ini` (or `./config.ini` if present) in your default `$VISUAL` / `$EDITOR`, or copy [config.ini.example](config.ini.example) manually:
+
+```bash
+web2pc conf
+# or: cp config.ini.example ~/.web2pc/config.ini
+```
+
+`config.ini` configures `[server]`, `[security]`, `[tunnel]`, `[instructions]`, `[safety]`, and named `[ssh.<name>]` profiles. Precedence is `CLI flags > config.ini > ~/.web2pc/config.json > defaults`, while WebUI changes continue to persist cleanly to `~/.web2pc/config.json`.
 
 ---
 

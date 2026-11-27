@@ -4,6 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Web2PC — Control Plane</title>
+<link rel="stylesheet" href="/static/vendor/xterm.css" />
+<script src="/static/vendor/xterm.min.js"></script>
+<script src="/static/vendor/addon-fit.min.js"></script>
 <style>
   :root {
     --bg: #0b0e14; --card: #131722; --sub: #0e111a; --border: #23293a;
@@ -17,19 +20,20 @@
     padding: 13px 22px; background: var(--card); border-bottom: 1px solid var(--border);
   }
   header h1 { margin: 0; font-size: 1.05rem; display: flex; align-items: center; gap: 9px; }
-  main { max-width: 1180px; margin: 18px auto; padding: 0 16px 48px; display: grid; gap: 14px; }
+  main { max-width: 1240px; margin: 18px auto; padding: 0 16px 48px; display: grid; gap: 14px; }
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
   .card h2 {
     margin: 0 0 11px; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em;
     color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
   }
-  .pill { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; font-weight: 700; text-transform: uppercase; border: 1px solid transparent; }
+  .pill { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; font-weight: 700; text-transform: uppercase; border: 1px solid transparent; white-space: nowrap; }
   .pill.yolo, .pill.err { background: #ef444422; color: #fca5a5; border-color: #ef444455; }
   .pill.permission, .pill.warn { background: #f59e0b22; color: #fcd34d; border-color: #f59e0b55; }
   .pill.readonly, .pill.run { background: #3b82f622; color: #93c5fd; border-color: #3b82f655; }
   .pill.ok { background: #22c55e22; color: #86efac; border-color: #22c55e55; }
+  .pill.ssh { background: #a855f722; color: #d8b4fe; border-color: #a855f755; }
   .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   @media (max-width: 720px) { .modes { grid-template-columns: 1fr; } }
   .mbtn { text-align: left; padding: 12px; border-radius: 8px; cursor: pointer; background: var(--sub); border: 2px solid var(--border); color: var(--text); }
@@ -39,40 +43,52 @@
   .mbtn.on.permission { border-color: var(--perm); background: #f59e0b16; }
   .mbtn.on.readonly { border-color: var(--ro); background: #3b82f616; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  input[type=text], select {
-    flex: 1; min-width: 140px; padding: 8px 10px; border-radius: 6px;
-    border: 1px solid var(--border); background: #090b10; color: var(--text);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem;
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+  .field label { display: block; font-size: 0.7rem; color: var(--muted); margin-bottom: 3px; text-transform: uppercase; }
+  input[type=text], input[type=password], input[type=number], select, textarea {
+    width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--border);
+    background: #090b10; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.79rem;
   }
+  .row > input[type=text], .row > select { flex: 1; min-width: 130px; width: auto; }
   select { flex: 0 0 auto; min-width: 100px; }
-  .btn { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--border); background: #1e2433; color: var(--text); font-weight: 600; cursor: pointer; font-size: 0.8rem; }
+  textarea { resize: vertical; min-height: 82px; line-height: 1.4; }
+  .btn { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--border); background: #1e2433; color: var(--text); font-weight: 600; cursor: pointer; font-size: 0.78rem; white-space: nowrap; }
   .btn:hover { filter: brightness(1.15); }
+  .btn.sm { padding: 4px 8px; font-size: 0.72rem; }
   .btn.primary { background: #d97706; border-color: #f59e0b; color: #fff; }
   .btn.ok { background: #15803d; border-color: var(--ok); color: #fff; }
   .btn.no { background: #991b1b; border-color: var(--yolo); color: #fff; }
+  .fbtn { padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--sub); color: var(--muted); font-size: 0.72rem; font-weight: 600; cursor: pointer; }
+  .fbtn.on { background: #1e293b; color: var(--text); border-color: var(--info); }
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; }
   .stat-box { background: var(--sub); border: 1px solid var(--border); border-radius: 8px; padding: 9px 6px; }
   .stat-val { font-size: 1.15rem; font-weight: 800; }
   .stat-lbl { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; margin-top: 2px; }
   .bar-bg { height: 7px; background: #090b10; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); margin: 9px 0; }
   .bar-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); width: 0%; transition: width 0.25s; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.79rem; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
   th { color: var(--muted); font-weight: 600; }
-  .muted { color: var(--muted); font-size: 0.8rem; }
+  .muted { color: var(--muted); font-size: 0.79rem; }
   .apr { border: 1px solid #f59e0b80; background: #1b170e; border-radius: 8px; padding: 12px; margin-bottom: 10px; }
-  pre { background: #080a0f; border: 1px solid var(--border); border-radius: 6px; padding: 9px; overflow: auto; max-height: 240px; font-size: 0.76rem; white-space: pre-wrap; word-break: break-word; margin: 7px 0 0; }
+  pre { background: #080a0f; border: 1px solid var(--border); border-radius: 6px; padding: 9px; overflow: auto; max-height: 240px; font-size: 0.75rem; white-space: pre-wrap; word-break: break-word; margin: 7px 0 0; }
   .da { color: #86efac; } .dd { color: #fca5a5; } .dh { color: #93c5fd; }
   .log-item { border: 1px solid var(--border); border-radius: 7px; margin-bottom: 6px; background: var(--sub); overflow: hidden; }
-  .lh { display: grid; grid-template-columns: 70px 72px 110px 1fr 64px; gap: 8px; padding: 8px 10px; cursor: pointer; font-size: 0.79rem; align-items: center; }
+  .lh { display: grid; grid-template-columns: 64px 72px 132px 1fr 125px 115px; gap: 8px; padding: 8px 10px; cursor: pointer; font-size: 0.77rem; align-items: center; }
+  @media (max-width: 820px) { .lh { grid-template-columns: 60px 64px 1fr 78px; } .lh .hide-sm { display: none; } }
   .lh:hover { background: #161b28; }
-  .ld { display: none; padding: 9px 10px; border-top: 1px solid var(--border); background: #080a0f; font-size: 0.77rem; }
+  .ld { display: none; padding: 10px; border-top: 1px solid var(--border); background: #080a0f; font-size: 0.76rem; }
   .log-item.open .ld { display: block; }
+  .meta-bar { display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 8px; border-radius: 6px; background: #0d111a; border: 1px solid var(--border); margin-bottom: 8px; font-size: 0.73rem; color: var(--muted); }
+  .meta-bar strong { color: var(--text); }
   .diag { background: #ef444418; border: 1px solid #ef444455; border-radius: 6px; padding: 7px 9px; margin-bottom: 7px; color: #fecaca; }
-  .console { background: #07090d; border: 1px solid var(--border); border-radius: 7px; padding: 9px; max-height: 220px; overflow: auto; font-family: ui-monospace, monospace; font-size: 0.74rem; line-height: 1.45; }
+  .console { background: #07090d; border: 1px solid var(--border); border-radius: 7px; padding: 9px; max-height: 290px; overflow: auto; font-family: ui-monospace, monospace; font-size: 0.73rem; line-height: 1.45; }
   .recent-btn { width: 100%; text-align: left; padding: 6px 9px; margin-top: 5px; background: var(--sub); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: monospace; font-size: 0.77rem; cursor: pointer; }
   .recent-btn.cur { border-color: var(--ok); }
-  #toast { position: fixed; bottom: 16px; right: 16px; background: #1f2536; border: 1px solid #3c4663; padding: 9px 14px; border-radius: 8px; display: none; font-size: 0.82rem; }
+  .prof-card { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--border); background: var(--sub); border-radius: 7px; margin-bottom: 6px; }
+  .xterm-wrap { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; background: #05070b; padding: 6px; height: 340px; display: none; }
+  .xterm-wrap.tall { height: 540px; }
+  #toast { position: fixed; bottom: 16px; right: 16px; background: #1f2536; border: 1px solid #3c4663; padding: 9px 14px; border-radius: 8px; display: none; font-size: 0.82rem; z-index: 99; }
 </style>
 </head>
 <body>
@@ -148,6 +164,64 @@
 
   <div class="grid-2">
     <section class="card">
+      <h2><span>System Instructions</span><span id="instrMeta" class="pill ok">0 chars</span></h2>
+      <div class="field">
+        <label>Instruction File Path (optional, relative to workspace or absolute)</label>
+        <input type="text" id="instrFile" placeholder="e.g. GEMINI.md or ~/.config/agent-rules.md" />
+      </div>
+      <div class="field" style="margin-top:8px;">
+        <label>Custom Instructions Text (optional, combined with file if both set)</label>
+        <textarea id="instrText" placeholder="Enter additional system instructions for the AI..."></textarea>
+      </div>
+      <div class="row" style="margin-top:8px;justify-content:space-between;">
+        <span id="instrErr" class="muted"></span>
+        <button class="btn primary" onclick="saveInstructions()">Save Instructions</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span>SSH Profiles</span><span id="sshCount" class="pill ssh">0 profiles</span></h2>
+      <div id="sshList" class="muted">No SSH profiles configured.</div>
+      <div class="form-grid" style="border-top:1px solid var(--border);padding-top:10px;margin-top:10px;">
+        <div class="field"><label>Profile Name</label><input type="text" id="spName" placeholder="openwrt" /></div>
+        <div class="field"><label>Host / IP</label><input type="text" id="spHost" placeholder="192.168.1.1" /></div>
+        <div class="field"><label>Port</label><input type="number" id="spPort" value="22" min="1" max="65535" /></div>
+        <div class="field"><label>User</label><input type="text" id="spUser" placeholder="root" /></div>
+        <div class="field"><label>Key Path (optional)</label><input type="text" id="spKey" placeholder="~/.ssh/id_ed25519" /></div>
+        <div class="field"><label>Key Passphrase</label><input type="password" id="spPass" placeholder="optional" /></div>
+        <div class="field"><label>Password (fallback)</label><input type="password" id="spPwd" placeholder="optional" /></div>
+        <div class="field"><label>Description</label><input type="text" id="spDesc" placeholder="OpenWrt router 16MB/128MB" /></div>
+      </div>
+      <div class="row" style="margin-top:8px;justify-content:space-between;">
+        <label class="muted" style="font-size:0.75rem;"><input type="checkbox" id="spIns" /> Skip known_hosts (insecure)</label>
+        <div class="row">
+          <button class="btn sm" onclick="clearSSHForm()">Clear</button>
+          <button class="btn sm" onclick="testSSHFromForm()">Test</button>
+          <button class="btn sm" onclick="trustSSHFromForm()">Trust Host</button>
+          <button class="btn primary sm" onclick="saveSSHProfile()">Save Profile</button>
+        </div>
+      </div>
+      <div id="sshTestStatus" class="muted" style="margin-top:6px;"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2><span>Native Interactive Terminal (xterm.js)</span>
+      <span id="termStatus" class="pill warn">idle</span>
+    </h2>
+    <div class="row">
+      <select id="termTarget" style="min-width:190px;"></select>
+      <button class="btn ok" onclick="launchTerminal()">Open New Terminal</button>
+      <select id="termAttachSel" style="min-width:190px;"></select>
+      <button class="btn" onclick="attachSelectedSession()">Attach Session</button>
+      <button class="btn sm" onclick="toggleTermHeight()">Expand</button>
+      <button class="btn no sm" id="termKillBtn" onclick="killActiveTerminal()" style="display:none;">Kill Session</button>
+    </div>
+    <div id="xtermWrap" class="xterm-wrap"></div>
+  </section>
+
+  <div class="grid-2">
+    <section class="card">
       <h2>Connected Clients & Sessions <span id="sessCount" class="pill ok">0</span></h2>
       <table>
         <thead><tr><th>Client</th><th>Proto</th><th>Transport</th><th>Reqs</th><th>Last Seen</th></tr></thead>
@@ -183,18 +257,34 @@
   </section>
 
   <section class="card">
-    <h2><span>Execution History</span>
+    <h2><span>Execution History <span id="auditCount" class="pill run">0</span></span>
       <div class="row">
-        <input type="text" id="qAudit" placeholder="Filter tool, status, target..." oninput="drawAudit()" style="flex:0 1 220px;" />
-        <button class="btn" onclick="clearAudit()">Clear</button>
+        <div class="row" id="auditFilters">
+          <button class="fbtn on" data-f="all" onclick="setAuditFilter('all')">All</button>
+          <button class="fbtn" data-f="ok" onclick="setAuditFilter('ok')">OK</button>
+          <button class="fbtn" data-f="err" onclick="setAuditFilter('err')">Errors</button>
+          <button class="fbtn" data-f="gate" onclick="setAuditFilter('gate')">Approval / Safety</button>
+          <button class="fbtn" data-f="ssh" onclick="setAuditFilter('ssh')">SSH</button>
+        </div>
+        <input type="text" id="qAudit" placeholder="Search tool, target, args, error..." oninput="drawAudit()" style="flex:0 1 220px;" />
+        <button class="btn sm" onclick="clearAudit()">Clear</button>
       </div>
     </h2>
     <div id="auditList" class="muted">Waiting for MCP tool calls...</div>
   </section>
 
   <section class="card">
-    <h2><span>Verbose Server Logs</span>
+    <h2><span>Verbose Server Logs <span id="logCount" class="pill ok">0</span></span>
       <div class="row">
+        <div class="row" id="logFilters">
+          <button class="fbtn on" data-lf="all" onclick="setLogFilter('all')">All</button>
+          <button class="fbtn" data-lf="TOOL" onclick="setLogFilter('TOOL')">TOOL</button>
+          <button class="fbtn" data-lf="SSH" onclick="setLogFilter('SSH')">SSH</button>
+          <button class="fbtn" data-lf="GATE" onclick="setLogFilter('GATE')">GATE</button>
+          <button class="fbtn" data-lf="SAFE" onclick="setLogFilter('SAFE')">SAFE</button>
+          <button class="fbtn" data-lf="MCP" onclick="setLogFilter('MCP')">MCP</button>
+          <button class="fbtn" data-lf="ERR" onclick="setLogFilter('ERR')">ERR</button>
+        </div>
         <span class="muted" style="text-transform:none;">Level:</span>
         <select id="logLevel" onchange="setLogLevel(this.value)">
           <option value="trace">trace</option><option value="debug">debug</option>
@@ -209,13 +299,14 @@
 
 <script>
 const ADMIN = '__WEB2PC_ADMIN__', openIds = new Set();
-let S = { settings:{}, platform:'', tunnel:{}, mcp_url:'', stats:{}, cache:{}, clients:[], tools:[], tool_metrics:[], sessions:0, execs:[], pending:[], audit:[], safety_events:[], logs:[] };
+let S = { settings:{}, instructions_chars:0, instructions_err:'', platform:'', tunnel:{}, mcp_url:'', stats:{}, cache:{}, clients:[], tools:[], tool_metrics:[], sessions:0, execs:[], pending:[], audit:[], safety_events:[], logs:[] };
+let auditFilter = 'all', logFilter = 'all', term = null, fitAddon = null, termWS = null, activeTermId = '';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cls = s => (s==='allowed'||s==='approved')?'ok':(s==='running'||s==='waiting_approval')?'warn':'err';
 const diffHtml = t => esc(t).split('\n').map(l => l.startsWith('+++')||l.startsWith('---')||l.startsWith('@@')?`<span class="dh">${l}</span>`:l.startsWith('+')?`<span class="da">${l}</span>`:l.startsWith('-')?`<span class="dd">${l}</span>`:l).join('\n');
 
-function toast(m){const e=document.getElementById('toast');e.textContent=m;e.style.display='block';clearTimeout(window._t);window._t=setTimeout(()=>e.style.display='none',2600);}
-async function api(u,b){const r=await fetch(u,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-Web2Pc-Admin':ADMIN},body:b?JSON.stringify(b):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d;}
+function toast(m){const e=document.getElementById('toast');e.textContent=m;e.style.display='block';clearTimeout(window._t);window._t=setTimeout(()=>e.style.display='none',2800);}
+async function api(u,b,method){const r=await fetch(u,{method:method||(b?'POST':'GET'),headers:{'Content-Type':'application/json','X-Web2Pc-Admin':ADMIN},body:b?JSON.stringify(b):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d;}
 
 function render(){
   const st = S.settings || {}; const mode = st.mode || 'yolo';
@@ -237,9 +328,11 @@ function render(){
   document.getElementById('recentList').innerHTML = (st.recent_projects||[]).slice(0,5).map(p =>
     `<button class="recent-btn ${p===st.project_root?'cur':''}" onclick='setProject(${JSON.stringify(p)})'>${esc(p)}</button>`).join('');
 
+  renderInstructions(st);
+  renderSSHProfiles(st.ssh_profiles || []);
   renderLiveHeader();
   const sf = S.safety_events || [];
-  document.getElementById('safetyList').innerHTML = sf.length ? sf.slice(0,15).map(e =>
+  document.getElementById('safetyList').innerHTML = sf.length ? sf.slice(0,25).map(e =>
     `<div style="padding:4px 0;border-bottom:1px solid var(--border);font-size:0.78rem;"><span class="muted">${esc(e.ts)}</span> <span class="pill ${e.action==='block'?'err':'warn'}">${esc(e.action)}</span> <strong>${esc(e.tool)}</strong> (${esc(e.rule_id)}) — ${esc(e.reason)}</div>`
   ).join('') : 'No safety alerts triggered.';
   renderCache();
@@ -247,6 +340,37 @@ function render(){
   renderPendingAndExecs();
   drawAudit();
   renderLogs();
+}
+
+function renderInstructions(st){
+  const f = document.getElementById('instrFile'), t = document.getElementById('instrText');
+  if (document.activeElement !== f) f.value = st.system_instructions_file || '';
+  if (document.activeElement !== t) t.value = st.system_instructions_text || '';
+  document.getElementById('instrMeta').textContent = (S.instructions_chars||0) + ' chars active';
+  document.getElementById('instrErr').textContent = S.instructions_err ? ('File warning: ' + S.instructions_err) : '';
+}
+
+function renderSSHProfiles(list){
+  document.getElementById('sshCount').textContent = `${list.length} profile${list.length===1?'':'s'}`;
+  const el = document.getElementById('sshList');
+  el.innerHTML = list.length ? list.map(p => {
+    const authBits = [p.key_path ? 'key' : 'default/agent', p.has_passphrase ? 'passphrase' : '', p.has_password ? 'password' : '', p.insecure_host_key ? 'insecure-hk' : 'known_hosts'].filter(Boolean).join(' · ');
+    return `<div class="prof-card">
+      <div><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.user||'root')}@${esc(p.host)}:${p.port||22}</span>
+        <div class="muted" style="font-size:0.72rem;">${esc(authBits)}${p.description ? ' — ' + esc(p.description) : ''}</div></div>
+      <div class="row">
+        <button class="btn ok sm" onclick='openSSHTerminal(${JSON.stringify(p.name)})'>Terminal</button>
+        <button class="btn sm" onclick='testSSHByName(${JSON.stringify(p.name)})'>Test</button>
+        <button class="btn sm" onclick='editSSHProfile(${JSON.stringify(p.name)})'>Edit</button>
+        <button class="btn no sm" onclick='deleteSSHProfile(${JSON.stringify(p.name)})'>Delete</button>
+      </div>
+    </div>`;
+  }).join('') : 'No SSH profiles configured yet.';
+
+  const sel = document.getElementById('termTarget'), prev = sel.value;
+  sel.innerHTML = '<option value="local">Local Shell</option>' + list.map(p =>
+    `<option value="ssh:${esc(p.name)}">SSH: ${esc(p.name)} (${esc(p.user||'root')}@${esc(p.host)})</option>`).join('');
+  if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
 }
 
 function renderLiveHeader(){
@@ -300,35 +424,207 @@ function renderPendingAndExecs(){
   const ex = S.execs || [];
   document.getElementById('execCard').style.display = ex.length ? 'block' : 'none';
   document.getElementById('execBody').innerHTML = ex.map(x =>
-    `<tr><td><code>${esc(x.id)}</code></td><td>${esc(x.kind)}</td><td><code>${esc(x.command)}</code></td><td>${esc(x.status)}</td><td>${x.status==='running'?`<button class="btn no" onclick="killExec('${esc(x.id)}')">Kill</button>`:''}</td></tr>`
+    `<tr><td><code>${esc(x.id)}</code></td><td>${esc(x.kind)}${x.profile?' ('+esc(x.profile)+')':''}</td><td><code>${esc(x.command)}</code></td><td>${esc(x.status)}</td><td class="row"><button class="btn sm" onclick='attachTerminal(${JSON.stringify(x.id)})'>Open</button>${x.status==='running'?`<button class="btn no sm" onclick="killExec('${esc(x.id)}')">Kill</button>`:''}</td></tr>`
   ).join('');
+
+  const att = document.getElementById('termAttachSel'), curA = att.value;
+  att.innerHTML = ex.length ? ex.map(x => `<option value="${esc(x.id)}">${esc(x.id)} [${esc(x.kind)}/${esc(x.status)}] ${esc(x.profile||x.command)}</option>`).join('') : '<option value="">(no sessions)</option>';
+  if (curA && [...att.options].some(o => o.value === curA)) att.value = curA;
+  updateActiveTerminalBanner();
+}
+
+function fmtUsageShort(a){
+  const u = a.usage || {};
+  const parts = [];
+  if (u.total_tokens != null) parts.push(u.total_tokens + ' tok');
+  else if (u.input_tokens != null || u.output_tokens != null) parts.push(`${u.input_tokens??0}/${u.output_tokens??0} tok`);
+  if (u.cost_usd != null) parts.push('$' + Number(u.cost_usd).toFixed(4));
+  if (parts.length) return parts.join(' · ');
+  return `— · ${u.req_bytes||0}/${u.resp_bytes||0}B`;
+}
+
+function setAuditFilter(f){
+  auditFilter = f;
+  document.querySelectorAll('#auditFilters .fbtn').forEach(b => b.classList.toggle('on', b.dataset.f === f));
+  drawAudit();
+}
+
+function matchesAuditFilter(a){
+  if (auditFilter === 'ok') return a.status === 'allowed' || a.status === 'approved';
+  if (auditFilter === 'err') return a.status !== 'allowed' && a.status !== 'approved' && a.status !== 'running' && a.status !== 'waiting_approval';
+  if (auditFilter === 'gate') return a.decision === 'webui-approved' || a.decision === 'webui-denied' || a.decision === 'safety-blocked' || a.decision === 'safety-confirmed' || a.status === 'waiting_approval' || a.gate_wait_ms > 0;
+  if (auditFilter === 'ssh') return !!(a.ssh_profile || a.ssh_target);
+  return true;
 }
 
 function drawAudit(){
   const q = (document.getElementById('qAudit').value||'').toLowerCase();
-  const rows = (S.audit||[]).filter(a => !q || `${a.tool} ${a.status} ${a.target} ${a.error} ${a.args}`.toLowerCase().includes(q));
-  document.getElementById('auditList').innerHTML = rows.length ? rows.slice(0,80).map(a => `
+  const rows = (S.audit||[]).filter(a => matchesAuditFilter(a) && (!q || `${a.tool} ${a.status} ${a.decision} ${a.ssh_profile} ${a.ssh_target} ${a.target} ${a.error} ${a.args}`.toLowerCase().includes(q)));
+  document.getElementById('auditCount').textContent = `${rows.length}/${(S.audit||[]).length}`;
+  document.getElementById('auditList').innerHTML = rows.length ? rows.map(a => `
     <div class="log-item ${openIds.has(a.id)?'open':''}" id="a-${esc(a.id)}">
       <div class="lh" onclick="tog('${esc(a.id)}')">
-        <span class="muted">${esc(a.ts)}</span><strong>${esc(a.tool)}</strong>
+        <span class="muted">${esc(a.ts)}</span>
+        <strong>${esc(a.tool)}${a.ssh_profile?`<span class="pill ssh" style="margin-left:4px;">@${esc(a.ssh_profile)}</span>`:''}</strong>
         <span><span class="pill ${cls(a.status)}">${esc(a.status)}</span></span>
         <span style="font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.target||a.error||a.args)}</span>
+        <span class="muted hide-sm" style="text-align:right">${esc(fmtUsageShort(a))}</span>
         <span class="muted" style="text-align:right">${a.cache_hit?'⚡ ':''}${a.status==='running'||a.status==='waiting_approval'?'...':a.ms+'ms'}</span>
       </div>
       <div class="ld">
+        <div class="meta-bar">
+          <span>Mode: <strong>${esc(a.mode)}</strong></span>
+          <span>Decision: <strong>${esc(a.decision||a.status)}</strong></span>
+          <span>Timing: <strong>total ${a.ms||0}ms</strong> (exec ${a.exec_ms||0}ms, wait ${a.gate_wait_ms||0}ms)</span>
+          ${a.ssh_target?`<span>SSH: <strong>${esc(a.ssh_profile?a.ssh_profile+' → ':'')}${esc(a.ssh_target)}</strong></span>`:''}
+          <span>Usage: <strong>${esc(fmtUsageShort(a))}</strong>${a.usage?.model?' · model '+esc(a.usage.model):''}</span>
+        </div>
         ${a.error?`<div class="diag"><strong>${esc(a.status)}:</strong> ${esc(a.error)}${a.hint?`<br><strong>Hint:</strong> ${esc(a.hint)}`:''}</div>`:''}
         <div class="muted">Args</div><pre>${esc(a.args)}</pre>
         ${a.result?`<div class="muted" style="margin-top:6px">Result</div><pre>${esc(a.result)}</pre>`:''}
       </div>
-    </div>`).join('') : '<span class="muted">No tool calls recorded yet.</span>';
+    </div>`).join('') : '<span class="muted">No matching tool calls.</span>';
+}
+
+function setLogFilter(f){
+  logFilter = f;
+  document.querySelectorAll('#logFilters .fbtn').forEach(b => b.classList.toggle('on', b.dataset.lf === f));
+  renderLogs();
 }
 
 function renderLogs(){
+  const all = S.logs || [];
+  const filtered = logFilter === 'all' ? all : all.filter(l => l.component === logFilter || (logFilter==='ERR' && (l.level==='error'||l.level==='warn')));
+  document.getElementById('logCount').textContent = `${filtered.length}/${all.length}`;
   const el = document.getElementById('logConsole');
-  el.innerHTML = (S.logs||[]).slice(0,120).map(l =>
+  el.innerHTML = filtered.map(l =>
     `<div><span class="muted">${esc(l.ts)}</span> [<strong>${esc(l.level.toUpperCase())}</strong>] [${esc(l.component)}] ${esc(l.message)}</div>`
-  ).join('') || '<span class="muted">No log lines yet.</span>';
+  ).join('') || '<span class="muted">No matching log lines yet.</span>';
 }
+
+function editSSHProfile(name){
+  const p = (S.settings.ssh_profiles||[]).find(x => x.name === name);
+  if (!p) return;
+  document.getElementById('spName').value = p.name || '';
+  document.getElementById('spHost').value = p.host || '';
+  document.getElementById('spPort').value = p.port || 22;
+  document.getElementById('spUser').value = p.user || 'root';
+  document.getElementById('spKey').value = p.key_path || '';
+  document.getElementById('spPass').value = '';
+  document.getElementById('spPass').placeholder = p.has_passphrase ? 'Saved (leave blank to keep)' : 'optional';
+  document.getElementById('spPwd').value = '';
+  document.getElementById('spPwd').placeholder = p.has_password ? 'Saved (leave blank to keep)' : 'optional';
+  document.getElementById('spDesc').value = p.description || '';
+  document.getElementById('spIns').checked = !!p.insecure_host_key;
+}
+function clearSSHForm(){
+  ['spName','spHost','spUser','spKey','spPass','spPwd','spDesc'].forEach(id => document.getElementById(id).value='');
+  document.getElementById('spPort').value = 22; document.getElementById('spIns').checked = false;
+  document.getElementById('spPass').placeholder = 'optional'; document.getElementById('spPwd').placeholder = 'optional';
+  document.getElementById('sshTestStatus').textContent = '';
+}
+function readSSHForm(){
+  return {
+    name: document.getElementById('spName').value.trim(),
+    host: document.getElementById('spHost').value.trim(),
+    port: parseInt(document.getElementById('spPort').value, 10) || 22,
+    user: document.getElementById('spUser').value.trim() || 'root',
+    key_path: document.getElementById('spKey').value.trim(),
+    passphrase: document.getElementById('spPass').value,
+    password: document.getElementById('spPwd').value,
+    description: document.getElementById('spDesc').value.trim(),
+    insecure_host_key: document.getElementById('spIns').checked,
+  };
+}
+async function saveSSHProfile(){
+  try{ S.settings=(await api('/api/ssh/profiles', readSSHForm())).settings; clearSSHForm(); render(); toast('SSH profile saved'); }catch(e){ toast(e.message); }
+}
+async function deleteSSHProfile(name){
+  try{ S.settings=(await api('/api/ssh/profiles/'+encodeURIComponent(name), null, 'DELETE')).settings; render(); toast('Deleted '+name); }catch(e){ toast(e.message); }
+}
+async function testSSHByName(name){ await runSSHTest({profile: name}); }
+async function testSSHFromForm(){ const f = readSSHForm(); await runSSHTest({profile: f.name, host: f.host, port: f.port, user: f.user, key_path: f.key_path, passphrase: f.passphrase, password: f.password, insecure_host_key: f.insecure_host_key}); }
+async function runSSHTest(payload){
+  const el = document.getElementById('sshTestStatus'); el.textContent = 'Testing SSH connection...';
+  try{
+    const r = await api('/api/ssh/test', payload);
+    el.textContent = r.ok ? `OK: ${r.target} (${r.dial_ms}ms, auth=${r.auth_used||'key'}, fp=${r.fingerprint})` : `Failed: ${r.error}${r.fingerprint?' (fp='+r.fingerprint+')':''}`;
+  }catch(e){ el.textContent = 'Error: ' + e.message; }
+}
+async function trustSSHFromForm(){
+  const f = readSSHForm();
+  try{
+    const r = await api('/api/ssh/trust', {profile: f.name, host: f.host, port: f.port, user: f.user});
+    document.getElementById('sshTestStatus').textContent = `Host key pinned: ${r.target} (${r.key_type} ${r.fingerprint})`;
+    toast('Host key pinned');
+  }catch(e){ document.getElementById('sshTestStatus').textContent = 'Trust failed: ' + e.message; }
+}
+
+async function saveInstructions(){
+  try{
+    const d = await api('/api/instructions', {file: document.getElementById('instrFile').value.trim(), text: document.getElementById('instrText').value});
+    S.settings = d.settings; S.instructions_chars = d.instructions_chars; S.instructions_err = d.instructions_err || '';
+    renderInstructions(S.settings); toast('System instructions updated');
+  }catch(e){ toast(e.message); }
+}
+
+function ensureXterm(){
+  const wrap = document.getElementById('xtermWrap');
+  wrap.style.display = 'block';
+  if (term) return;
+  term = new window.Terminal({cursorBlink:true, fontSize:13, theme:{background:'#05070b', foreground:'#e6ebf5'}});
+  fitAddon = new window.FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  term.open(wrap);
+  fitAddon.fit();
+  term.onData(data => { if (termWS && termWS.readyState === 1) termWS.send(JSON.stringify({type:'input', data})); });
+  term.onResize(({cols, rows}) => { if (termWS && termWS.readyState === 1) termWS.send(JSON.stringify({type:'resize', cols, rows})); });
+  window.addEventListener('resize', () => { if (fitAddon && wrap.style.display==='block') fitAddon.fit(); });
+}
+
+async function launchTerminal(overrideTarget, overrideProfile){
+  ensureXterm(); fitAddon.fit();
+  const val = overrideProfile ? ('ssh:'+overrideProfile) : (overrideTarget || document.getElementById('termTarget').value);
+  const target = val.startsWith('ssh:') ? 'ssh' : 'local';
+  const profile = val.startsWith('ssh:') ? val.slice(4) : '';
+  try{
+    const d = await api('/api/sessions/start', {target, profile, cols: term.cols, rows: term.rows});
+    attachTerminal(d.session.id);
+  }catch(e){ toast(e.message); }
+}
+function openSSHTerminal(name){ launchTerminal('ssh', name); }
+function attachSelectedSession(){ const id = document.getElementById('termAttachSel').value; if (id) attachTerminal(id); }
+
+function attachTerminal(id){
+  ensureXterm(); fitAddon.fit();
+  if (termWS) { termWS.close(); termWS = null; }
+  term.reset(); activeTermId = id;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  termWS = new WebSocket(`${proto}//${location.host}/api/ws/terminal?admin=${encodeURIComponent(ADMIN)}&id=${encodeURIComponent(id)}`);
+  termWS.binaryType = 'arraybuffer';
+  termWS.onopen = () => {
+    fitAddon.fit();
+    termWS.send(JSON.stringify({type:'resize', cols: term.cols, rows: term.rows}));
+    term.focus();
+    updateActiveTerminalBanner();
+  };
+  termWS.onmessage = ev => {
+    if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
+    else term.write(ev.data);
+  };
+  termWS.onclose = () => updateActiveTerminalBanner();
+}
+function updateActiveTerminalBanner(){
+  const badge = document.getElementById('termStatus'), kbtn = document.getElementById('termKillBtn');
+  if (!activeTermId){ badge.className='pill warn'; badge.textContent='idle'; kbtn.style.display='none'; return; }
+  const sess = (S.execs||[]).find(x => x.id === activeTermId);
+  const st = sess ? sess.status : (termWS && termWS.readyState===1 ? 'running' : 'closed');
+  badge.className = 'pill ' + (st==='running'?'ok':'warn');
+  badge.textContent = `${activeTermId} · ${st}`;
+  kbtn.style.display = st==='running' ? 'inline-block' : 'none';
+}
+function toggleTermHeight(){ document.getElementById('xtermWrap').classList.toggle('tall'); if (fitAddon) setTimeout(()=>fitAddon.fit(), 30); }
+async function killActiveTerminal(){ if (activeTermId) await killExec(activeTermId); }
 
 function tog(id){openIds.has(id)?openIds.delete(id):openIds.add(id);document.getElementById('a-'+id)?.classList.toggle('open');}
 async function loadState(){Object.assign(S, await api('/api/state')); render();}
@@ -367,11 +663,11 @@ function connectSSE(){
   });
   es.addEventListener('pending_added', e=>{const r=JSON.parse(e.data);S.pending=[...S.pending.filter(x=>x.id!==r.id),r];renderPendingAndExecs();});
   es.addEventListener('pending_resolved', e=>{const{id}=JSON.parse(e.data);S.pending=S.pending.filter(x=>x.id!==id);renderPendingAndExecs();});
-  es.addEventListener('audit_added', e=>{const a=JSON.parse(e.data);S.audit=[a,...S.audit.filter(x=>x.id!==a.id)].slice(0,300);drawAudit();});
+  es.addEventListener('audit_added', e=>{const a=JSON.parse(e.data);S.audit=[a,...S.audit.filter(x=>x.id!==a.id)].slice(0,500);drawAudit();});
   es.addEventListener('audit_updated', e=>{const a=JSON.parse(e.data);const i=S.audit.findIndex(x=>x.id===a.id);if(i>=0)S.audit[i]=a;else S.audit.unshift(a);drawAudit();});
   es.addEventListener('audit_cleared', ()=>{S.audit=[];openIds.clear();drawAudit();});
   es.addEventListener('safety_event', e=>{S.safety_events=[JSON.parse(e.data),...(S.safety_events||[])].slice(0,100);render();});
-  es.addEventListener('log_added', e=>{const l=JSON.parse(e.data);S.logs.unshift(l);if(S.logs.length>400)S.logs.pop();renderLogs();});
+  es.addEventListener('log_added', e=>{const l=JSON.parse(e.data);S.logs.unshift(l);if(S.logs.length>1000)S.logs.pop();renderLogs();});
 }
 loadState().then(connectSSE);
 </script>
