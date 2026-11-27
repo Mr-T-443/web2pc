@@ -27,7 +27,7 @@ import (
 
 const (
 	ServerName    = "web2pc"
-	ServerVersion = "2.3.2"
+	ServerVersion = "2.3.3"
 )
 
 type ToolDescriptor struct {
@@ -384,21 +384,21 @@ func (s *Server) runTool(
 	execFn func() (string, bool, error),
 ) (*mcp.CallToolResult, any, error) {
 	t0 := time.Now()
-	st := s.store.Get()
+	mode, maxOutChars, approvalSec, _ := s.store.FastLimits()
 	argsJSON, _ := json.Marshal(args)
 	usage := extractUsageFromContext(ctx, len(argsJSON))
 	sshProf, sshTgt := s.auditSSHMeta(name, args)
 	auditID := s.hub.StartAudit(telemetry.AuditEntry{
-		Tool: name, Mode: string(st.Mode), Target: target,
+		Tool: name, Mode: string(mode), Target: target,
 		SSHProfile: sshProf, SSHTarget: sshTgt, Args: string(argsJSON), Usage: usage,
 	})
 
 	gateT0 := time.Now()
-	verdict, blocked := s.runSafetyHook(ctx, st, auditID, name, target, args, string(argsJSON), mutating, t0)
+	verdict, blocked := s.runSafetyHook(ctx, mode, approvalSec, auditID, name, target, args, string(argsJSON), mutating, t0)
 	if blocked != nil {
 		return blocked, nil, nil
 	}
-	status, gateErr := s.enforceModeGate(ctx, st, auditID, name, target, string(argsJSON), mutating, verdict.Action == safety.ActionConfirm, previewFn, t0)
+	status, gateErr := s.enforceModeGate(ctx, mode, approvalSec, auditID, name, target, string(argsJSON), mutating, verdict.Action == safety.ActionConfirm, previewFn, t0)
 	gateWaitMs := time.Since(gateT0).Milliseconds()
 	if gateErr != nil {
 		return gateErr, nil, nil
@@ -411,14 +411,14 @@ func (s *Server) runTool(
 		s.hub.Broadcast(telemetry.Event{Type: "cache_changed", Data: s.cache.Stats()})
 	}
 	if err != nil {
-		s.finishToolErrorWithTiming(auditID, "error", deriveDecision(st.Mode, "error", verdict), err.Error(), "", gateWaitMs, execMs, t0)
+		s.finishToolErrorWithTiming(auditID, "error", deriveDecision(mode, "error", verdict), err.Error(), "", gateWaitMs, execMs, t0)
 		return errResult(err.Error()), nil, nil
 	}
 	usage.RespBytes = len(out)
-	out = telemetry.Truncate(out, st.MaxOutputChars)
+	out = telemetry.Truncate(out, maxOutChars)
 	s.hub.UpdateAudit(auditID, func(e *telemetry.AuditEntry) {
 		e.Status = status
-		e.Decision = deriveDecision(st.Mode, status, verdict)
+		e.Decision = deriveDecision(mode, status, verdict)
 		e.DurationMs = time.Since(t0).Milliseconds()
 		e.GateWaitMs = gateWaitMs
 		e.ExecMs = execMs
@@ -519,7 +519,8 @@ func (s *Server) modeBannerForSession(ctx context.Context, mode config.Permissio
 
 func (s *Server) enforceModeGate(
 	ctx context.Context,
-	st config.Settings,
+	mode config.PermissionMode,
+	approvalSec int,
 	auditID, name, target, argsJSON string,
 	mutating, alreadyApproved bool,
 	previewFn func() (string, string, string, error),
@@ -532,7 +533,7 @@ func (s *Server) enforceModeGate(
 		return "allowed", nil
 	}
 	tgt, summary, prev := target, "", ""
-	if previewFn != nil && st.Mode == config.ModePermission {
+	if previewFn != nil && mode == config.ModePermission {
 		var pErr error
 		tgt, summary, prev, pErr = previewFn()
 		if pErr != nil {
@@ -540,7 +541,7 @@ func (s *Server) enforceModeGate(
 			return "", errResult(pErr.Error())
 		}
 	}
-	status, gErr := s.gate.CheckMode(ctx, st, auditID, name, tgt, summary, prev, argsJSON, true)
+	status, gErr := s.gate.CheckMode(ctx, config.Settings{Mode: mode, ApprovalTimeoutSec: approvalSec}, auditID, name, tgt, summary, prev, argsJSON, true)
 	if gErr != nil {
 		dec := "webui-denied"
 		if status != "denied" {
@@ -554,14 +555,15 @@ func (s *Server) enforceModeGate(
 
 func (s *Server) runSafetyHook(
 	ctx context.Context,
-	st config.Settings,
+	mode config.PermissionMode,
+	approvalSec int,
 	auditID, name, target string,
 	args any,
 	argsJSON string,
 	mutating bool,
 	started time.Time,
 ) (safety.Verdict, *mcp.CallToolResult) {
-	if s.safety == nil {
+	if s.safety == nil || !s.safety.Policy().Enabled {
 		return safety.Verdict{Action: safety.ActionAllow}, nil
 	}
 	in := s.buildSafetyInput(name, args, mutating)
@@ -578,22 +580,35 @@ func (s *Server) runSafetyHook(
 		return v, errResult("blocked by safety hook (" + v.RuleID + "): " + v.Reason)
 	}
 	if v.Action == safety.ActionConfirm {
-		if mutating && st.Mode == config.ModeReadOnly {
-			msg := fmt.Sprintf("server is in read-only mode; %q is not permitted", name)
-			s.finishToolErrorWithTiming(auditID, "blocked_readonly", "blocked_readonly", msg, "", 0, 0, started)
-			return v, errResult(msg)
-		}
-		dec, err := s.gate.RequestApproval(ctx, auditID, name, target, "SAFETY ESCALATION: "+v.Reason, argsJSON, argsJSON, time.Duration(st.ApprovalTimeoutSec)*time.Second)
-		if err != nil || !dec.Approved {
-			reason := dec.Reason
-			if reason == "" {
-				reason = "denied by user in WebUI"
-			}
-			s.finishToolErrorWithTiming(auditID, "denied", "webui-denied", reason, v.Hint, time.Since(started).Milliseconds(), 0, started)
-			return v, errResult("safety approval denied: " + reason)
-		}
+		return v, s.confirmSafetyAction(ctx, mode, approvalSec, auditID, name, target, argsJSON, mutating, v, started)
 	}
 	return v, nil
+}
+
+func (s *Server) confirmSafetyAction(
+	ctx context.Context,
+	mode config.PermissionMode,
+	approvalSec int,
+	auditID, name, target, argsJSON string,
+	mutating bool,
+	v safety.Verdict,
+	started time.Time,
+) *mcp.CallToolResult {
+	if mutating && mode == config.ModeReadOnly {
+		msg := fmt.Sprintf("server is in read-only mode; %q is not permitted", name)
+		s.finishToolErrorWithTiming(auditID, "blocked_readonly", "blocked_readonly", msg, "", 0, 0, started)
+		return errResult(msg)
+	}
+	dec, err := s.gate.RequestApproval(ctx, auditID, name, target, "SAFETY ESCALATION: "+v.Reason, argsJSON, argsJSON, time.Duration(approvalSec)*time.Second)
+	if err != nil || !dec.Approved {
+		reason := dec.Reason
+		if reason == "" {
+			reason = "denied by user in WebUI"
+		}
+		s.finishToolErrorWithTiming(auditID, "denied", "webui-denied", reason, v.Hint, time.Since(started).Milliseconds(), 0, started)
+		return errResult("safety approval denied: " + reason)
+	}
+	return nil
 }
 
 func (s *Server) buildSafetyInput(name string, args any, mutating bool) safety.Input {

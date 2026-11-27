@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -162,7 +163,7 @@ func (s *Store) ResolveSystemInstructionsWithDigest() (string, string, string) {
 	s.instrMu.Lock()
 	defer s.instrMu.Unlock()
 	c := &s.instrCache
-	if statErr == nil && c.valid && c.filePath == resolved && c.text == customText && c.mtimeNs == mtimeNs && c.size == size && c.fileErr == "" {
+	if statErr == nil && c.matches(resolved, customText, mtimeNs, size) {
 		return c.combined, c.digest, ""
 	}
 	combined, fileErr := buildCombinedInstructions(fileRaw, resolved, customText, statErr)
@@ -172,6 +173,16 @@ func (s *Store) ResolveSystemInstructionsWithDigest() (string, string, string) {
 		mtimeNs: mtimeNs, size: size, combined: combined, digest: digest, fileErr: fileErr,
 	}
 	return combined, digest, fileErr
+}
+
+func (c *instrCacheEntry) matches(resolved, customText string, mtimeNs, size int64) bool {
+	if !c.valid || c.fileErr != "" || c.filePath != resolved || c.text != customText {
+		return false
+	}
+	if c.mtimeNs != mtimeNs || c.size != size {
+		return false
+	}
+	return resolved == "" || time.Since(time.Unix(0, mtimeNs)) > 5*time.Millisecond
 }
 
 func (s *Store) statInstructionFile(fileRaw, root string) (string, int64, int64, error) {

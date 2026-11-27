@@ -20,7 +20,7 @@ ifeq ($(GO),)
 $(error "go toolchain not found in PATH — install Go 1.22+ before building")
 endif
 
-.PHONY: run debug release cross-build kill download install uninstall test clean audit pgo
+.PHONY: run debug release native cross-build kill download install uninstall test clean audit pgo
 
 run: release
 	./$(BIN)
@@ -31,6 +31,16 @@ debug:
 
 release:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN) $(PKG)
+
+native:
+	@arch=$$(uname -m); \
+	if [ "$$arch" = "aarch64" ] || [ "$$arch" = "arm64" ]; then \
+		GOARM64=v8.0,crypto CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN) $(PKG); \
+	elif [ "$$arch" = "x86_64" ]; then \
+		GOAMD64=v3 CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN) $(PKG); \
+	else \
+		CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN) $(PKG); \
+	fi
 
 cross-build:
 	@mkdir -p dist

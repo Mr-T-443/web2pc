@@ -138,7 +138,7 @@ func (s *Service) formatDirListing(resolved string) (string, error) {
 		return strings.Compare(strings.ToLower(a.Name()), strings.ToLower(b.Name()))
 	})
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "DIR %s (%s)\n", s.store.RelOf(resolved), s.store.Get().ProjectRoot)
+	fmt.Fprintf(&sb, "DIR %s (%s)\n", s.store.RelOf(resolved), s.store.ProjectRoot())
 	limit := min(len(entries), 500)
 	for _, e := range entries[:limit] {
 		if e.IsDir() {
@@ -158,7 +158,7 @@ func (s *Service) formatDirListing(resolved string) (string, error) {
 }
 
 func (s *Service) readTextFile(resolved string, p ReadParams) (string, bool, error) {
-	snap, hit, err := s.cache.GetFile(resolved, p.Refresh, s.store.Get().MaxFileSizeBytes)
+	snap, hit, err := s.cache.GetFile(resolved, p.Refresh, s.store.MaxFileSizeBytes())
 	if err != nil {
 		return "", false, err
 	}
@@ -172,8 +172,22 @@ func (s *Service) readTextFile(resolved string, p ReadParams) (string, bool, err
 	}
 	lo, hi := clampWindow(total, p.Start, p.End)
 	numbered := p.Numbered == nil || *p.Numbered
-	body := formatLines(snap.Lines[lo:hi], lo+1, numbered)
-	return fmt.Sprintf("FILE %s (lines %d-%d of %d)\n%s", rel, lo+1, hi, total, body), hit, nil
+	var sb strings.Builder
+	sb.Grow(int(snap.Size) + (hi-lo)*8 + 64)
+	fmt.Fprintf(&sb, "FILE %s (lines %d-%d of %d)\n", rel, lo+1, hi, total)
+	writeFormattedLines(&sb, snap.Lines[lo:hi], lo+1, numbered)
+	return sb.String(), hit, nil
+}
+
+func writeFormattedLines(sb *strings.Builder, lines []string, startLine int, numbered bool) {
+	for i, line := range lines {
+		if numbered {
+			fmt.Fprintf(sb, "%5d | %s\n", startLine+i, line)
+		} else {
+			sb.WriteString(line)
+			sb.WriteByte('\n')
+		}
+	}
 }
 
 func (s *Service) directoryTree(resolved string, maxDepth int) (string, error) {

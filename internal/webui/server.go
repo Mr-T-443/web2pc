@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -46,6 +47,10 @@ type Server struct {
 	lan     bool
 	picking atomic.Bool
 	series  seriesRing
+
+	lanNetsMu  sync.Mutex
+	lanNetsExp time.Time
+	lanNets    []*net.IPNet
 }
 
 // SetLAN enables dual-stack private-LAN access to the WebUI dashboard.
@@ -475,7 +480,7 @@ func (s *Server) isLocalAdmin(r *http.Request) bool {
 		}
 	}
 	if s.lan {
-		return s.isLANHost(r.Host) && isLANRemote(r.RemoteAddr)
+		return s.isLANHost(r.Host) && s.isLANRemote(r.RemoteAddr)
 	}
 	return s.isLoopbackHost(r.Host) && isLoopbackRemote(r.RemoteAddr)
 }
@@ -502,7 +507,7 @@ func isLoopbackRemote(remoteAddr string) bool {
 	return false
 }
 
-func isLANRemote(remoteAddr string) bool {
+func (s *Server) isLANRemote(remoteAddr string) bool {
 	addr, ok := parseRemoteAddr(remoteAddr)
 	if !ok {
 		return false
@@ -510,7 +515,7 @@ func isLANRemote(remoteAddr string) bool {
 	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
 		return true
 	}
-	return inLocalInterfaceSubnet(addr)
+	return s.inLocalInterfaceSubnet(addr)
 }
 
 func parseRemoteAddr(remoteAddr string) (netip.Addr, bool) {
@@ -523,18 +528,37 @@ func parseRemoteAddr(remoteAddr string) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-func inLocalInterfaceSubnet(addr netip.Addr) bool {
-	ifaces, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
+func (s *Server) inLocalInterfaceSubnet(addr netip.Addr) bool {
+	nets := s.cachedLocalNets()
 	ip := net.IP(addr.AsSlice())
-	for _, ifa := range ifaces {
-		if ipNet, ok := ifa.(*net.IPNet); ok && !ipNet.IP.IsLoopback() && ipNet.Contains(ip) {
+	for _, ipNet := range nets {
+		if ipNet.Contains(ip) {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Server) cachedLocalNets() []*net.IPNet {
+	now := time.Now()
+	s.lanNetsMu.Lock()
+	defer s.lanNetsMu.Unlock()
+	if now.Before(s.lanNetsExp) && s.lanNets != nil {
+		return s.lanNets
+	}
+	ifaces, err := net.InterfaceAddrs()
+	if err != nil {
+		return s.lanNets
+	}
+	out := make([]*net.IPNet, 0, len(ifaces))
+	for _, ifa := range ifaces {
+		if ipNet, ok := ifa.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
+			out = append(out, ipNet)
+		}
+	}
+	s.lanNets = out
+	s.lanNetsExp = now.Add(15 * time.Second)
+	return out
 }
 
 func (s *Server) hostAllowed(r *http.Request) bool {

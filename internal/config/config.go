@@ -330,6 +330,30 @@ func (s *Store) FastLimits() (PermissionMode, int, int, int) {
 	return m, maxOut, aprSec, conc
 }
 
+// ProjectRoot returns the current project root without cloning Settings slices.
+func (s *Store) ProjectRoot() string {
+	s.mu.RLock()
+	root := s.settings.ProjectRoot
+	s.mu.RUnlock()
+	return root
+}
+
+// MaxFileSizeBytes returns the max file size limit without cloning Settings slices.
+func (s *Store) MaxFileSizeBytes() int64 {
+	s.mu.RLock()
+	n := s.settings.MaxFileSizeBytes
+	s.mu.RUnlock()
+	return n
+}
+
+func (s *Store) pathSettings() (string, bool) {
+	s.mu.RLock()
+	root := s.settings.ProjectRoot
+	jail := s.settings.FolderJail
+	s.mu.RUnlock()
+	return root, jail
+}
+
 // Redacted returns a UI-safe Settings copy without exposing CFToken or SSH secrets.
 func (s *Store) Redacted() Settings {
 	cp := s.Get()
@@ -418,14 +442,14 @@ func (s *Store) SetProject(path string) error {
 }
 
 func (s *Store) ResolvePath(raw string) (string, bool, error) {
-	st := s.Get()
+	root, jail := s.pathSettings()
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		p = "."
 	}
 	p = expandHome(p)
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(st.ProjectRoot, p)
+		p = filepath.Join(root, p)
 	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -435,16 +459,16 @@ func (s *Store) ResolvePath(raw string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	outside := !isWithinRoot(st.ProjectRoot, resolved)
-	if st.FolderJail && outside {
-		return "", true, fmt.Errorf("access denied: %s escapes project jail %s", raw, st.ProjectRoot)
+	outside := !isWithinRoot(root, resolved)
+	if jail && outside {
+		return "", true, fmt.Errorf("access denied: %s escapes project jail %s", raw, root)
 	}
 	return resolved, outside, nil
 }
 
 func (s *Store) AssertWritable(resolved string) error {
-	st := s.Get()
-	if st.FolderJail && !isWithinRoot(st.ProjectRoot, resolved) {
+	root, jail := s.pathSettings()
+	if jail && !isWithinRoot(root, resolved) {
 		return fmt.Errorf("write denied: %s escapes project jail", resolved)
 	}
 	if isWithinRoot(s.homeDir, resolved) {
@@ -454,7 +478,7 @@ func (s *Store) AssertWritable(resolved string) error {
 }
 
 func (s *Store) RelOf(resolved string) string {
-	root := s.Get().ProjectRoot
+	root := s.ProjectRoot()
 	rel, err := filepath.Rel(root, resolved)
 	if err == nil && rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return filepath.ToSlash(rel)
