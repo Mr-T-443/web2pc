@@ -27,7 +27,7 @@ import (
 
 const (
 	ServerName    = "web2pc"
-	ServerVersion = "2.2.2"
+	ServerVersion = "2.3.0"
 )
 
 type ToolDescriptor struct {

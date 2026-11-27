@@ -85,20 +85,34 @@ type ClientRecord struct {
 }
 
 type ToolMetric struct {
-	Name    string `json:"name"`
-	Calls   int64  `json:"calls"`
-	Errors  int64  `json:"errors"`
-	AvgMs   int64  `json:"avg_ms"`
-	totalMs int64
+	Name       string  `json:"name"`
+	Calls      int64   `json:"calls"`
+	Errors     int64   `json:"errors"`
+	AvgMs      int64   `json:"avg_ms"`
+	MinMs      int64   `json:"min_ms"`
+	MaxMs      int64   `json:"max_ms"`
+	LastMs     int64   `json:"last_ms"`
+	P95Ms      int64   `json:"p95_ms"`
+	TotalBytes int64   `json:"total_bytes"`
+	totalMs    int64
+	recentMs   [64]int64
+	recentPos  int
+	recentLen  int
 }
 
 type StatsSnapshot struct {
-	TotalCalls   int64 `json:"total_calls"`
-	TotalErrors  int64 `json:"total_errors"`
-	TotalBlocked int64 `json:"total_blocked"`
-	TotalDenied  int64 `json:"total_denied"`
-	SafetyBlocks int64 `json:"safety_blocks"`
-	UptimeSec    int64 `json:"uptime_sec"`
+	TotalCalls     int64   `json:"total_calls"`
+	TotalErrors    int64   `json:"total_errors"`
+	TotalBlocked   int64   `json:"total_blocked"`
+	TotalDenied    int64   `json:"total_denied"`
+	SafetyBlocks   int64   `json:"safety_blocks"`
+	UptimeSec      int64   `json:"uptime_sec"`
+	ErrorRatePct   float64 `json:"error_rate_pct"`
+	AvgLatencyMs   int64   `json:"avg_latency_ms"`
+	TotalReqBytes  int64   `json:"total_req_bytes"`
+	TotalRespBytes int64   `json:"total_resp_bytes"`
+	TotalTokens    int64   `json:"total_tokens"`
+	TotalCostUSD   float64 `json:"total_cost_usd"`
 }
 
 type SafetyEvent struct {
@@ -134,11 +148,16 @@ type Hub struct {
 	clients     map[string]*ClientRecord
 	toolMetrics map[string]*ToolMetric
 
-	totalCalls   atomic.Int64
-	totalErrors  atomic.Int64
-	totalBlocked atomic.Int64
-	totalDenied  atomic.Int64
-	safetyBlocks atomic.Int64
+	totalCalls     atomic.Int64
+	totalErrors    atomic.Int64
+	totalBlocked   atomic.Int64
+	totalDenied    atomic.Int64
+	safetyBlocks   atomic.Int64
+	totalLatencyMs atomic.Int64
+	totalReqBytes  atomic.Int64
+	totalRespBytes atomic.Int64
+	totalTokens    atomic.Int64
+	totalCostMicro atomic.Int64
 }
 
 func NewHub(levelStr string, jsonLogs, stdioQuiet bool, logPath string) (*Hub, error) {
@@ -372,7 +391,8 @@ func (h *Hub) UpdateAudit(id string, mutate func(*AuditEntry)) {
 	h.audit[slot].Result = Truncate(h.audit[slot].Result, maxResultChars)
 	updated := h.audit[slot]
 	if prev != updated.Status && updated.Status != "running" && updated.Status != "waiting_approval" {
-		h.recordToolMetricLocked(updated.Tool, updated.Status, updated.DurationMs)
+		h.recordToolMetricLocked(updated.Tool, updated.Status, updated.DurationMs, int64(updated.Usage.ReqBytes+updated.Usage.RespBytes))
+		h.recordCumulativeUsage(updated)
 	}
 	h.mu.Unlock()
 
@@ -428,6 +448,7 @@ func (h *Hub) ListToolMetrics() []ToolMetric {
 		if cp.Calls > 0 {
 			cp.AvgMs = cp.totalMs / cp.Calls
 		}
+		cp.P95Ms = computeP95(m.recentMs[:m.recentLen])
 		out = append(out, cp)
 	}
 	h.mu.RUnlock()
@@ -436,13 +457,27 @@ func (h *Hub) ListToolMetrics() []ToolMetric {
 }
 
 func (h *Hub) Stats() StatsSnapshot {
+	calls := h.totalCalls.Load()
+	errs := h.totalErrors.Load()
+	var errPct float64
+	var avgMs int64
+	if calls > 0 {
+		errPct = float64(int(float64(errs)*1000/float64(calls))) / 10
+		avgMs = h.totalLatencyMs.Load() / calls
+	}
 	return StatsSnapshot{
-		TotalCalls:   h.totalCalls.Load(),
-		TotalErrors:  h.totalErrors.Load(),
-		TotalBlocked: h.totalBlocked.Load(),
-		TotalDenied:  h.totalDenied.Load(),
-		SafetyBlocks: h.safetyBlocks.Load(),
-		UptimeSec:    int64(time.Since(h.startedAt).Seconds()),
+		TotalCalls:     calls,
+		TotalErrors:    errs,
+		TotalBlocked:   h.totalBlocked.Load(),
+		TotalDenied:    h.totalDenied.Load(),
+		SafetyBlocks:   h.safetyBlocks.Load(),
+		UptimeSec:      int64(time.Since(h.startedAt).Seconds()),
+		ErrorRatePct:   errPct,
+		AvgLatencyMs:   avgMs,
+		TotalReqBytes:  h.totalReqBytes.Load(),
+		TotalRespBytes: h.totalRespBytes.Load(),
+		TotalTokens:    h.totalTokens.Load(),
+		TotalCostUSD:   float64(h.totalCostMicro.Load()) / 1e6,
 	}
 }
 
@@ -471,17 +506,67 @@ func (h *Hub) ListSafety() []SafetyEvent {
 	return slices.Clone(h.safety)
 }
 
-func (h *Hub) recordToolMetricLocked(name, status string, ms int64) {
+func (h *Hub) recordToolMetricLocked(name, status string, ms, bytes int64) {
 	m, ok := h.toolMetrics[name]
 	if !ok {
-		m = &ToolMetric{Name: name}
+		m = &ToolMetric{Name: name, MinMs: ms}
 		h.toolMetrics[name] = m
 	}
 	m.Calls++
 	m.totalMs += ms
+	m.LastMs = ms
+	m.TotalBytes += bytes
+	if m.Calls == 1 || ms < m.MinMs {
+		m.MinMs = ms
+	}
+	if ms > m.MaxMs {
+		m.MaxMs = ms
+	}
+	m.recentMs[m.recentPos] = ms
+	m.recentPos = (m.recentPos + 1) % len(m.recentMs)
+	if m.recentLen < len(m.recentMs) {
+		m.recentLen++
+	}
 	if status != "allowed" && status != "approved" {
 		m.Errors++
 	}
+}
+
+func (h *Hub) recordCumulativeUsage(u AuditEntry) {
+	h.totalLatencyMs.Add(u.DurationMs)
+	h.totalReqBytes.Add(int64(u.Usage.ReqBytes))
+	h.totalRespBytes.Add(int64(u.Usage.RespBytes))
+	if u.Usage.TotalTokens != nil {
+		h.totalTokens.Add(*u.Usage.TotalTokens)
+	} else if u.Usage.InputTokens != nil || u.Usage.OutputTokens != nil {
+		var sum int64
+		if u.Usage.InputTokens != nil {
+			sum += *u.Usage.InputTokens
+		}
+		if u.Usage.OutputTokens != nil {
+			sum += *u.Usage.OutputTokens
+		}
+		h.totalTokens.Add(sum)
+	}
+	if u.Usage.CostUSD != nil {
+		h.totalCostMicro.Add(int64(*u.Usage.CostUSD * 1e6))
+	}
+}
+
+func computeP95(samples []int64) int64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	cp := slices.Clone(samples)
+	slices.Sort(cp)
+	idx := (len(cp)*95 + 99) / 100 - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(cp) {
+		idx = len(cp) - 1
+	}
+	return cp[idx]
 }
 
 func (h *Hub) bumpStatusCounters(status string) {

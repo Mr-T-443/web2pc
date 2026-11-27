@@ -44,6 +44,7 @@ func TestAuditUsageRetentionAndMetadata(t *testing.T) {
 		t.Fatalf("expected 2 entries, got %d", len(list))
 	}
 	assertProviderAndOmittedAudit(t, list)
+	assertStatsAndToolMetrics(t, hub)
 
 	for i := range maxAuditEntries + 25 {
 		_ = hub.StartAudit(AuditEntry{Tool: "read", Target: fmt.Sprintf("f-%d", i)})
@@ -66,6 +67,18 @@ func assertProviderAndOmittedAudit(t *testing.T, list []AuditEntry) {
 	}
 	if list[1].SSHProfile != "openwrt" {
 		t.Fatalf("expected SSHProfile openwrt, got %q", list[1].SSHProfile)
+	}
+}
+
+func assertStatsAndToolMetrics(t *testing.T, hub *Hub) {
+	t.Helper()
+	stats := hub.Stats()
+	if stats.TotalTokens != 150 || stats.TotalReqBytes != 62 || stats.TotalRespBytes != 128 {
+		t.Fatalf("unexpected cumulative stats: %+v", stats)
+	}
+	tm := hub.ListToolMetrics()
+	if len(tm) != 2 || tm[0].TotalBytes != 170 || tm[0].P95Ms != 15 {
+		t.Fatalf("unexpected tool metrics: %+v", tm)
 	}
 }
 

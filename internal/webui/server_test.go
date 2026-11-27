@@ -120,6 +120,30 @@ func TestRouterSecurityAndEndpoints(t *testing.T) {
 	}
 }
 
+func TestTelemetryDashboardAssetsAndState(t *testing.T) {
+	h, admin := newTestWebUI(t)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/static/vendor/uPlot.iife.min.js", nil)
+	req.Host = "127.0.0.1:9494"
+	req.RemoteAddr = "127.0.0.1:55555"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() < 10_000 {
+		t.Fatalf("expected embedded uPlot.iife.min.js, status=%d len=%d", rec.Code, rec.Body.Len())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/api/state", nil)
+	req.Host = "127.0.0.1:9494"
+	req.RemoteAddr = "127.0.0.1:55555"
+	req.Header.Set("X-Web2Pc-Admin", admin)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var state map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &state)
+	if state["runtime"] == nil || state["timeseries"] == nil {
+		t.Fatalf("expected runtime and timeseries in /api/state, got keys=%v", state)
+	}
+}
+
 func TestSSHProfileAPIInstructionsAndTerminalWebSocket(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

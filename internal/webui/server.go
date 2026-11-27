@@ -43,6 +43,7 @@ type Server struct {
 	safety  *safety.Evaluator
 	sys     *sysinfo.Collector
 	picking atomic.Bool
+	series  seriesRing
 }
 
 func NewServer(
@@ -220,15 +221,21 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 		mcpURL = fmt.Sprintf("%s/mcp/%s", tun.PublicURL, s.store.Token())
 	}
 	combinedInstr, instrErr := s.store.ResolveSystemInstructions()
+	hostSnap := s.sys.Snapshot()
+	statsSnap := s.hub.Stats()
+	rtSnap := sysinfo.ProcessRuntime()
+	s.series.Record(hostSnap.CPUPct, hostSnap.MemPct, rtSnap.HeapAllocMB, statsSnap.TotalCalls, statsSnap.AvgLatencyMs)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings":           s.store.Redacted(),
 		"instructions_chars": len(combinedInstr),
 		"instructions_err":   instrErr,
 		"platform":           runtime.GOOS + "/" + runtime.GOARCH,
-		"host_info":     s.sys.Snapshot(),
-		"tunnel":       tun,
-		"mcp_url":      mcpURL,
-		"stats":        s.hub.Stats(),
+		"host_info":          hostSnap,
+		"runtime":            rtSnap,
+		"timeseries":         s.series.Snapshot(),
+		"tunnel":             tun,
+		"mcp_url":            mcpURL,
+		"stats":              statsSnap,
 		"cache":        s.cache.Stats(),
 		"clients":      s.hub.ListClients(),
 		"tools":        s.mcp.Tools(),
@@ -281,9 +288,15 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) liveSnapshot() map[string]any {
+	hostSnap := s.sys.Snapshot()
+	statsSnap := s.hub.Stats()
+	rtSnap := sysinfo.ProcessRuntime()
+	pt := s.series.Record(hostSnap.CPUPct, hostSnap.MemPct, rtSnap.HeapAllocMB, statsSnap.TotalCalls, statsSnap.AvgLatencyMs)
 	return map[string]any{
-		"host_info": s.sys.Snapshot(),
-		"stats":     s.hub.Stats(),
+		"host_info": hostSnap,
+		"runtime":   rtSnap,
+		"sample":    pt,
+		"stats":     statsSnap,
 		"cache":     s.cache.Stats(),
 		"sessions":  s.mcp.ActiveSessions(),
 	}

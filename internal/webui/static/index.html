@@ -3,316 +3,435 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Web2PC — Control Plane</title>
+<title>Web2PC — Telemetry Control Plane</title>
 <link rel="stylesheet" href="/static/vendor/xterm.css" />
+<link rel="stylesheet" href="/static/vendor/uPlot.min.css" />
 <script src="/static/vendor/xterm.min.js"></script>
 <script src="/static/vendor/addon-fit.min.js"></script>
+<script src="/static/vendor/uPlot.iife.min.js"></script>
 <style>
   :root {
-    --bg: #0b0e14; --card: #131722; --sub: #0e111a; --border: #23293a;
-    --text: #e6ebf5; --muted: #8b95ab;
-    --yolo: #ef4444; --perm: #f59e0b; --ro: #3b82f6; --ok: #22c55e; --info: #38bdf8;
+    --bg: #090c12; --surface: #111622; --surface-2: #0c1018; --surface-hover: #171e2e;
+    --border: #20283a; --text: #e6ecf5; --muted: #8a96ad;
+    --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; --ssh: #a855f7; --ro: #3b82f6;
+    --code-bg: #070a10; --shadow: 0 4px 20px rgba(0,0,0,0.35);
+  }
+  [data-theme="light"] {
+    --bg: #f3f6fb; --surface: #ffffff; --surface-2: #f8fafc; --surface-hover: #eef2f8;
+    --border: #dce3ef; --text: #0f172a; --muted: #5b667a;
+    --accent: #0284c7; --ok: #16a34a; --warn: #d97706; --err: #dc2626; --ssh: #7c3aed; --ro: #2563eb;
+    --code-bg: #f1f5f9; --shadow: 0 2px 12px rgba(15,23,42,0.06);
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); }
-  header {
-    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
-    padding: 13px 22px; background: var(--card); border-bottom: 1px solid var(--border);
+  body {
+    margin: 0; font-family: Inter, system-ui, -apple-system, Segoe UI, sans-serif;
+    background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums;
   }
-  header h1 { margin: 0; font-size: 1.05rem; display: flex; align-items: center; gap: 9px; }
-  main { max-width: 1240px; margin: 18px auto; padding: 0 16px 48px; display: grid; gap: 14px; }
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 1rem; font-weight: 700; letter-spacing: -0.01em; }
+  .nav-tabs {
+    background: var(--surface-2); border-bottom: 1px solid var(--border);
+    padding: 0 20px; display: flex; gap: 4px; overflow-x: auto;
+  }
+  .tab-btn {
+    padding: 10px 14px; border: none; background: transparent; color: var(--muted);
+    font-size: 0.81rem; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent;
+    display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.on { color: var(--text); border-bottom-color: var(--accent); }
+  .tab-pane { display: none; }
+  .tab-pane.on { display: grid; gap: 14px; }
+  main { max-width: 1320px; margin: 16px auto; padding: 0 16px 48px; display: grid; gap: 14px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; box-shadow: var(--shadow);
+  }
+  .kpi-lbl { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+  .kpi-val { font-size: 1.32rem; font-weight: 800; margin-top: 4px; line-height: 1.15; }
+  .kpi-sub { font-size: 0.72rem; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  @media (max-width: 940px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 15px 16px; box-shadow: var(--shadow); min-width: 0;
+  }
   .card h2 {
-    margin: 0 0 11px; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em;
+    margin: 0 0 11px; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.06em;
     color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
   }
-  .pill { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; font-weight: 700; text-transform: uppercase; border: 1px solid transparent; white-space: nowrap; }
-  .pill.yolo, .pill.err { background: #ef444422; color: #fca5a5; border-color: #ef444455; }
-  .pill.permission, .pill.warn { background: #f59e0b22; color: #fcd34d; border-color: #f59e0b55; }
-  .pill.readonly, .pill.run { background: #3b82f622; color: #93c5fd; border-color: #3b82f655; }
-  .pill.ok { background: #22c55e22; color: #86efac; border-color: #22c55e55; }
-  .pill.ssh { background: #a855f722; color: #d8b4fe; border-color: #a855f755; }
-  .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-  @media (max-width: 720px) { .modes { grid-template-columns: 1fr; } }
-  .mbtn { text-align: left; padding: 12px; border-radius: 8px; cursor: pointer; background: var(--sub); border: 2px solid var(--border); color: var(--text); }
-  .mbtn strong { display: block; font-size: 0.92rem; margin-bottom: 3px; }
-  .mbtn span { font-size: 0.78rem; color: var(--muted); line-height: 1.35; display: block; }
-  .mbtn.on.yolo { border-color: var(--yolo); background: #ef444416; }
-  .mbtn.on.permission { border-color: var(--perm); background: #f59e0b16; }
-  .mbtn.on.readonly { border-color: var(--ro); background: #3b82f616; }
+  .pill { font-size: 0.69rem; padding: 2px 8px; border-radius: 999px; font-weight: 700; text-transform: uppercase; border: 1px solid transparent; white-space: nowrap; }
+  .pill.yolo, .pill.err { background: #ef444420; color: #f87171; border-color: #ef44444d; }
+  .pill.permission, .pill.warn { background: #f59e0b20; color: #fbbf24; border-color: #f59e0b4d; }
+  .pill.readonly, .pill.run { background: #3b82f620; color: #60a5fa; border-color: #3b82f64d; }
+  .pill.ok { background: #22c55e20; color: #4ade80; border-color: #22c55e4d; }
+  .pill.ssh { background: #a855f720; color: #c084fc; border-color: #a855f74d; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
-  .field label { display: block; font-size: 0.7rem; color: var(--muted); margin-bottom: 3px; text-transform: uppercase; }
+  .muted { color: var(--muted); font-size: 0.78rem; }
+  .btn {
+    padding: 6px 11px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text); font-weight: 600; cursor: pointer; font-size: 0.77rem; white-space: nowrap;
+  }
+  .btn:hover { background: var(--surface-hover); }
+  .btn.sm { padding: 4px 8px; font-size: 0.71rem; }
+  .btn.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; }
+  .btn.ok { background: #16a34a; border-color: #22c55e; color: #fff; }
+  .btn.no { background: #dc2626; border-color: #ef4444; color: #fff; }
+  .fbtn { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); font-size: 0.72rem; font-weight: 600; cursor: pointer; }
+  .fbtn.on { background: #0284c722; color: var(--accent); border-color: var(--accent); }
   input[type=text], input[type=password], input[type=number], select, textarea {
     width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--border);
-    background: #090b10; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.79rem;
+    background: var(--code-bg); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem;
   }
   .row > input[type=text], .row > select { flex: 1; min-width: 130px; width: auto; }
   select { flex: 0 0 auto; min-width: 100px; }
-  textarea { resize: vertical; min-height: 82px; line-height: 1.4; }
-  .btn { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--border); background: #1e2433; color: var(--text); font-weight: 600; cursor: pointer; font-size: 0.78rem; white-space: nowrap; }
-  .btn:hover { filter: brightness(1.15); }
-  .btn.sm { padding: 4px 8px; font-size: 0.72rem; }
-  .btn.primary { background: #d97706; border-color: #f59e0b; color: #fff; }
-  .btn.ok { background: #15803d; border-color: var(--ok); color: #fff; }
-  .btn.no { background: #991b1b; border-color: var(--yolo); color: #fff; }
-  .fbtn { padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--sub); color: var(--muted); font-size: 0.72rem; font-weight: 600; cursor: pointer; }
-  .fbtn.on { background: #1e293b; color: var(--text); border-color: var(--info); }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; }
-  .stat-box { background: var(--sub); border: 1px solid var(--border); border-radius: 8px; padding: 9px 6px; }
-  .stat-val { font-size: 1.15rem; font-weight: 800; }
-  .stat-lbl { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; margin-top: 2px; }
-  .bar-bg { height: 7px; background: #090b10; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); margin: 9px 0; }
-  .bar-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); width: 0%; transition: width 0.25s; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+  textarea { resize: vertical; min-height: 86px; line-height: 1.4; }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+  .field label { display: block; font-size: 0.69rem; color: var(--muted); margin-bottom: 3px; text-transform: uppercase; }
+  .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  @media (max-width: 720px) { .modes { grid-template-columns: 1fr; } }
+  .mbtn { text-align: left; padding: 12px; border-radius: 8px; cursor: pointer; background: var(--surface-2); border: 2px solid var(--border); color: var(--text); }
+  .mbtn strong { display: block; font-size: 0.9rem; margin-bottom: 3px; }
+  .mbtn span { font-size: 0.77rem; color: var(--muted); line-height: 1.35; display: block; }
+  .mbtn.on.yolo { border-color: var(--err); background: #ef444412; }
+  .mbtn.on.permission { border-color: var(--warn); background: #f59e0b12; }
+  .mbtn.on.readonly { border-color: var(--ro); background: #3b82f612; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.77rem; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-  th { color: var(--muted); font-weight: 600; }
-  .muted { color: var(--muted); font-size: 0.79rem; }
-  .apr { border: 1px solid #f59e0b80; background: #1b170e; border-radius: 8px; padding: 12px; margin-bottom: 10px; }
-  pre { background: #080a0f; border: 1px solid var(--border); border-radius: 6px; padding: 9px; overflow: auto; max-height: 240px; font-size: 0.75rem; white-space: pre-wrap; word-break: break-word; margin: 7px 0 0; }
-  .da { color: #86efac; } .dd { color: #fca5a5; } .dh { color: #93c5fd; }
-  .log-item { border: 1px solid var(--border); border-radius: 7px; margin-bottom: 6px; background: var(--sub); overflow: hidden; }
-  .lh { display: grid; grid-template-columns: 64px 72px 132px 1fr 125px 115px; gap: 8px; padding: 8px 10px; cursor: pointer; font-size: 0.77rem; align-items: center; }
-  @media (max-width: 820px) { .lh { grid-template-columns: 60px 64px 1fr 78px; } .lh .hide-sm { display: none; } }
-  .lh:hover { background: #161b28; }
-  .ld { display: none; padding: 10px; border-top: 1px solid var(--border); background: #080a0f; font-size: 0.76rem; }
+  th { color: var(--muted); font-weight: 600; font-size: 0.71rem; text-transform: uppercase; }
+  .bar-bg { height: 7px; background: var(--code-bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); margin: 7px 0; }
+  .bar-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); width: 0%; transition: width 0.25s; }
+  .apr { border: 1px solid #f59e0b80; background: #f59e0b12; border-radius: 8px; padding: 12px; margin-bottom: 8px; }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 9px; overflow: auto; max-height: 240px; font-size: 0.74rem; white-space: pre-wrap; word-break: break-word; margin: 7px 0 0; }
+  .da { color: #22c55e; } .dd { color: #ef4444; } .dh { color: #38bdf8; }
+  .log-item { border: 1px solid var(--border); border-radius: 7px; margin-bottom: 6px; background: var(--surface-2); overflow: hidden; }
+  .lh { display: grid; grid-template-columns: 64px 86px 128px 1fr 125px 96px; gap: 8px; padding: 8px 10px; cursor: pointer; font-size: 0.76rem; align-items: center; }
+  @media (max-width: 820px) { .lh { grid-template-columns: 58px 66px 1fr 72px; } .lh .hide-sm { display: none; } }
+  .lh:hover { background: var(--surface-hover); }
+  .ld { display: none; padding: 10px; border-top: 1px solid var(--border); background: var(--code-bg); font-size: 0.75rem; }
   .log-item.open .ld { display: block; }
-  .meta-bar { display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 8px; border-radius: 6px; background: #0d111a; border: 1px solid var(--border); margin-bottom: 8px; font-size: 0.73rem; color: var(--muted); }
+  .meta-bar { display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 9px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); margin-bottom: 8px; font-size: 0.72rem; color: var(--muted); }
   .meta-bar strong { color: var(--text); }
-  .diag { background: #ef444418; border: 1px solid #ef444455; border-radius: 6px; padding: 7px 9px; margin-bottom: 7px; color: #fecaca; }
-  .console { background: #07090d; border: 1px solid var(--border); border-radius: 7px; padding: 9px; max-height: 290px; overflow: auto; font-family: ui-monospace, monospace; font-size: 0.73rem; line-height: 1.45; }
-  .recent-btn { width: 100%; text-align: left; padding: 6px 9px; margin-top: 5px; background: var(--sub); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: monospace; font-size: 0.77rem; cursor: pointer; }
+  .diag { background: #ef444418; border: 1px solid #ef444455; border-radius: 6px; padding: 7px 9px; margin-bottom: 7px; color: #fca5a5; }
+  .console { background: var(--code-bg); border: 1px solid var(--border); border-radius: 7px; padding: 9px; max-height: 310px; overflow: auto; font-family: ui-monospace, monospace; font-size: 0.72rem; line-height: 1.48; }
+  .recent-btn { width: 100%; text-align: left; padding: 6px 9px; margin-top: 5px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: monospace; font-size: 0.76rem; cursor: pointer; }
   .recent-btn.cur { border-color: var(--ok); }
-  .prof-card { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--border); background: var(--sub); border-radius: 7px; margin-bottom: 6px; }
-  .xterm-wrap { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; background: #05070b; padding: 6px; height: 340px; display: none; }
-  .xterm-wrap.tall { height: 540px; }
-  #toast { position: fixed; bottom: 16px; right: 16px; background: #1f2536; border: 1px solid #3c4663; padding: 9px 14px; border-radius: 8px; display: none; font-size: 0.82rem; z-index: 99; }
+  .prof-card { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--border); background: var(--surface-2); border-radius: 7px; margin-bottom: 6px; }
+  .xterm-wrap { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; background: #05070b; padding: 6px; height: 390px; display: none; }
+  .xterm-wrap.tall { height: 590px; }
+  .chart-box { width: 100%; min-height: 205px; }
+  .uplot { font-family: inherit !important; }
+  .nic-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2); font-size: 0.72rem; margin: 2px; }
+  #toast { position: fixed; bottom: 16px; right: 16px; background: var(--surface); border: 1px solid var(--accent); padding: 9px 14px; border-radius: 8px; display: none; font-size: 0.8rem; z-index: 99; box-shadow: var(--shadow); }
 </style>
 </head>
 <body>
-<header>
-  <h1>Web2PC <span id="modeBadge" class="pill yolo">yolo</span> <span id="platBadge" class="muted"></span></h1>
-  <div class="muted"><span id="hdrStats"></span> · <span id="connStatus">Connecting SSE...</span></div>
+<header class="topbar">
+  <div class="brand">
+    <h1>Web2PC</h1>
+    <span id="modeBadge" class="pill yolo">yolo</span>
+    <span id="tunBadge" class="pill warn">starting</span>
+    <span id="platBadge" class="muted"></span>
+  </div>
+  <div class="row">
+    <span id="hdrStats" class="muted"></span>
+    <span id="connStatus" class="pill warn">Connecting...</span>
+    <button class="btn sm" id="themeBtn" onclick="toggleTheme()">Light</button>
+  </div>
 </header>
 
+<nav class="nav-tabs">
+  <button class="tab-btn on" data-tab="overview" onclick="setTab('overview')">Overview</button>
+  <button class="tab-btn" data-tab="terminal" onclick="setTab('terminal')">Terminal &amp; SSH <span id="tabSessBadge" class="pill ok">0</span></button>
+  <button class="tab-btn" data-tab="logs" onclick="setTab('logs')">Execution &amp; Logs <span id="tabAuditBadge" class="pill run">0</span></button>
+  <button class="tab-btn" data-tab="config" onclick="setTab('config')">Config &amp; Security</button>
+</nav>
+
 <main>
-  <section class="card">
-    <h2><span>Cloudflare Tunnel & MCP Endpoint</span><span id="tunBadge" class="pill warn">starting</span></h2>
+  <!-- Persistent MCP Quick-Connect Strip -->
+  <section class="card" style="padding:11px 16px;">
     <div class="row">
-      <input type="text" id="mcpUrl" readonly value="(waiting for Cloudflare Tunnel...)" />
-      <button class="btn primary" onclick="copyLink()">Copy MCP Link</button>
-      <button class="btn" onclick="restartTunnel()">Restart Tunnel</button>
+      <strong style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted);">MCP Endpoint</strong>
+      <input type="text" id="mcpUrl" readonly value="(waiting for Cloudflare Tunnel...)" style="min-width:240px;" />
+      <button class="btn primary sm" onclick="copyLink()">Copy Link</button>
+      <button class="btn sm" onclick="restartTunnel()">Restart Tunnel</button>
+      <button class="btn sm" onclick="copyAndOpen('https://gemini.google.com/apps','Gemini')">Gemini</button>
+      <button class="btn sm" onclick="copyAndOpen('https://claude.ai/settings/connectors','Claude')">Claude</button>
+      <button class="btn sm" onclick="copyAndOpen('https://chatgpt.com/#settings/Connectors','ChatGPT')">ChatGPT</button>
     </div>
-    <div class="row" style="margin-top:8px;">
-      <span class="muted" style="font-size:0.75rem;">Copy link &amp; open AI MCP page:</span>
-      <button class="btn sm" onclick="copyAndOpen('https://gemini.google.com/apps','Gemini')">Gemini Apps</button>
-      <button class="btn sm" onclick="copyAndOpen('https://claude.ai/settings/connectors','Claude')">Claude Connectors</button>
-      <button class="btn sm" onclick="copyAndOpen('https://chatgpt.com/#settings/Connectors','ChatGPT')">ChatGPT Connectors</button>
-    </div>
-    <div id="tunInfo" class="muted" style="margin-top:7px;"></div>
+    <div id="tunInfo" class="muted" style="margin-top:5px;font-size:0.73rem;"></div>
   </section>
 
-  <section class="card">
-    <h2>Execution & Permission Mode</h2>
-    <div class="modes">
-      <button class="mbtn yolo" data-m="yolo" onclick="setMode('yolo')">
-        <strong>1. YOLO (Direct)</strong>
-        <span>Full unrestricted execution for files, PTY shells, and SSH without prompts.</span>
-      </button>
-      <button class="mbtn permission" data-m="permission" onclick="setMode('permission')">
-        <strong>2. Permission Mode</strong>
-        <span>Reads/searches run immediately. Mutating writes, manage ops, and exec pause for Approve/Deny.</span>
-      </button>
-      <button class="mbtn readonly" data-m="readonly" onclick="setMode('readonly')">
-        <strong>3. Read-Only</strong>
-        <span>Reads, searches, and session inspection only. All writes and commands blocked.</span>
-      </button>
-    </div>
-  </section>
-
-  <section class="card" id="pendingCard" style="display:none;">
-    <h2>Approval Queue <span id="pendingCount" class="pill permission">0</span></h2>
+  <!-- Global Approval Queue Alert (Always visible across tabs) -->
+  <section class="card" id="pendingCard" style="display:none;border-color:var(--warn);">
+    <h2><span>Pending Approvals</span><span id="pendingCount" class="pill permission">0</span></h2>
     <div id="pendingList"></div>
   </section>
 
-  <div class="grid-2">
-    <section class="card">
-      <h2><span>Workspace & Security</span>
-        <label class="muted" style="text-transform:none;font-size:0.78rem;"><input type="checkbox" id="togJail" onchange="setJail(this.checked)" /> Folder Jail</label>
-      </h2>
-      <div class="row">
-        <input type="text" id="projectInput" placeholder="/path/to/project" onkeydown="if(event.key==='Enter') setProject()" />
-        <button class="btn" onclick="setProject()">Set</button>
-        <button class="btn" id="pickBtn" onclick="pickFolder()">Browse</button>
-      </div>
-      <div id="recentList" style="margin-top:8px;"></div>
-    </section>
-
-    <section class="card">
-      <h2><span>Cache Performance</span>
-        <div class="row">
-          <button class="btn" onclick="refreshCache()">Refresh Cache</button>
-          <button class="btn" onclick="clearCache()">Clear</button>
-        </div>
-      </h2>
-      <div class="stats">
-        <div class="stat-box"><div class="stat-val" id="cRate">0%</div><div class="stat-lbl">Hit Rate</div></div>
-        <div class="stat-box"><div class="stat-val" id="cHits">0 / 0</div><div class="stat-lbl">Hits / Miss</div></div>
-        <div class="stat-box"><div class="stat-val" id="cLat">0µs</div><div class="stat-lbl">Avg Hit vs Miss</div></div>
-        <div class="stat-box"><div class="stat-val" id="cAuto">0</div><div class="stat-lbl">Auto Updates</div></div>
-      </div>
-      <div class="bar-bg"><div class="bar-fill" id="cBar"></div></div>
-      <div class="muted" id="cMeta"></div>
-    </section>
-  </div>
-
-  <div class="grid-2">
-    <section class="card">
-      <h2><span>System Instructions</span><span id="instrMeta" class="pill ok">0 chars</span></h2>
-      <div class="field">
-        <label>Instruction File Path (optional, relative to workspace or absolute)</label>
-        <input type="text" id="instrFile" placeholder="e.g. GEMINI.md or ~/.config/agent-rules.md" />
-      </div>
-      <div class="field" style="margin-top:8px;">
-        <label>Custom Instructions Text (optional, combined with file if both set)</label>
-        <textarea id="instrText" placeholder="Enter additional system instructions for the AI..."></textarea>
-      </div>
-      <div class="row" style="margin-top:8px;justify-content:space-between;">
-        <span id="instrErr" class="muted"></span>
-        <button class="btn primary" onclick="saveInstructions()">Save Instructions</button>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2><span>SSH Profiles</span><span id="sshCount" class="pill ssh">0 profiles</span></h2>
-      <div id="sshList" class="muted">No SSH profiles configured.</div>
-      <div class="form-grid" style="border-top:1px solid var(--border);padding-top:10px;margin-top:10px;">
-        <div class="field"><label>Profile Name</label><input type="text" id="spName" placeholder="openwrt" /></div>
-        <div class="field"><label>Host / IP</label><input type="text" id="spHost" placeholder="192.168.1.1" /></div>
-        <div class="field"><label>Port</label><input type="number" id="spPort" value="22" min="1" max="65535" /></div>
-        <div class="field"><label>User</label><input type="text" id="spUser" placeholder="root" /></div>
-        <div class="field"><label>Key Path (optional)</label><input type="text" id="spKey" placeholder="~/.ssh/id_ed25519" /></div>
-        <div class="field"><label>Key Passphrase</label><input type="password" id="spPass" placeholder="optional" /></div>
-        <div class="field"><label>Password (fallback)</label><input type="password" id="spPwd" placeholder="optional" /></div>
-        <div class="field"><label>Description</label><input type="text" id="spDesc" placeholder="OpenWrt router 16MB/128MB" /></div>
-      </div>
-      <div class="row" style="margin-top:8px;justify-content:space-between;">
-        <label class="muted" style="font-size:0.75rem;"><input type="checkbox" id="spIns" /> Skip known_hosts (insecure)</label>
-        <div class="row">
-          <button class="btn sm" onclick="clearSSHForm()">Clear</button>
-          <button class="btn sm" onclick="testSSHFromForm()">Test</button>
-          <button class="btn sm" onclick="trustSSHFromForm()">Trust Host</button>
-          <button class="btn primary sm" onclick="saveSSHProfile()">Save Profile</button>
-        </div>
-      </div>
-      <div id="sshTestStatus" class="muted" style="margin-top:6px;"></div>
-    </section>
-  </div>
-
-  <section class="card">
-    <h2><span>Native Interactive Terminal (xterm.js)</span>
-      <span id="termStatus" class="pill warn">idle</span>
-    </h2>
-    <div class="row">
-      <select id="termTarget" style="min-width:190px;"></select>
-      <button class="btn ok" onclick="launchTerminal()">Open New Terminal</button>
-      <select id="termAttachSel" style="min-width:190px;"></select>
-      <button class="btn" onclick="attachSelectedSession()">Attach Session</button>
-      <button class="btn sm" onclick="toggleTermHeight()">Expand</button>
-      <button class="btn no sm" id="termKillBtn" onclick="killActiveTerminal()" style="display:none;">Kill Session</button>
+  <!-- TAB 1: OVERVIEW -->
+  <div class="tab-pane on" id="pane-overview">
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-lbl">MCP Calls</div><div class="kpi-val" id="kCalls">0</div><div class="kpi-sub" id="kErrRate">0% errors · 0 blocked</div></div>
+      <div class="kpi"><div class="kpi-lbl">Cache Hit Rate</div><div class="kpi-val" id="kHitRate">0%</div><div class="kpi-sub" id="kCacheSub">0/0 · 0µs avg</div></div>
+      <div class="kpi"><div class="kpi-lbl">Avg Latency</div><div class="kpi-val" id="kLat">0 ms</div><div class="kpi-sub" id="kClients">0 clients · 0 sessions</div></div>
+      <div class="kpi"><div class="kpi-lbl">Traffic &amp; Usage</div><div class="kpi-val" id="kTraffic">0 KB</div><div class="kpi-sub" id="kTokens">Tokens: —</div></div>
+      <div class="kpi"><div class="kpi-lbl">Host CPU / RAM</div><div class="kpi-val" id="kHost">0%</div><div class="kpi-sub" id="kMem">0 / 0 MB</div></div>
+      <div class="kpi"><div class="kpi-lbl">Go Runtime</div><div class="kpi-val" id="kHeap">0 MB</div><div class="kpi-sub" id="kGoroutines">0 goroutines · 0 GC</div></div>
     </div>
-    <div id="xtermWrap" class="xterm-wrap"></div>
-  </section>
 
-  <div class="grid-2">
+    <div class="grid-2">
+      <section class="card">
+        <h2><span>Host CPU %, RAM % &amp; Go Heap (MB)</span><span class="muted">drag to zoom · dbl-click reset</span></h2>
+        <div id="chartSys" class="chart-box"></div>
+      </section>
+      <section class="card">
+        <h2><span>MCP Throughput (calls/2s) &amp; Avg Latency (ms)</span><span class="muted">live 2s window</span></h2>
+        <div id="chartMCP" class="chart-box"></div>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2><span>Tool Performance (<span id="toolCount">6</span>)</span><span class="muted">latency in ms</span></h2>
+        <table>
+          <thead><tr><th>Tool</th><th>Calls</th><th>Errs</th><th>Min</th><th>Avg</th><th>P95</th><th>Max</th><th>Data</th></tr></thead>
+          <tbody id="toolsBody"></tbody>
+        </table>
+      </section>
+      <section class="card">
+        <h2><span>Connected Clients</span><span id="sessCount" class="pill ok">0</span></h2>
+        <table>
+          <thead><tr><th>Client</th><th>Proto</th><th>Transport</th><th>Reqs</th><th>Last Seen</th></tr></thead>
+          <tbody id="clientsBody"><tr><td colspan="5" class="muted">No clients connected yet.</td></tr></tbody>
+        </table>
+      </section>
+    </div>
+
+    <div class="grid-3">
+      <section class="card">
+        <h2><span>Hot Cached Files</span><span id="cMetaShort" class="muted"></span></h2>
+        <table>
+          <thead><tr><th>Path</th><th>Hits</th><th>Size</th></tr></thead>
+          <tbody id="hotFilesBody"><tr><td colspan="3" class="muted">No cached reads yet.</td></tr></tbody>
+        </table>
+      </section>
+      <section class="card">
+        <h2><span>Storage Volumes</span><span id="hostSpec" class="muted"></span></h2>
+        <div id="disksList" class="muted">Loading disks...</div>
+      </section>
+      <section class="card">
+        <h2><span>Network Interfaces</span><span id="hostUp" class="muted"></span></h2>
+        <div id="netsList" class="muted">Loading interfaces...</div>
+      </section>
+    </div>
+  </div>
+
+  <!-- TAB 2: TERMINAL & SSH -->
+  <div class="tab-pane" id="pane-terminal">
     <section class="card">
-      <h2>Connected Clients & Sessions <span id="sessCount" class="pill ok">0</span></h2>
-      <table>
-        <thead><tr><th>Client</th><th>Proto</th><th>Transport</th><th>Reqs</th><th>Last Seen</th></tr></thead>
-        <tbody id="clientsBody"><tr><td colspan="5" class="muted">No clients connected yet.</td></tr></tbody>
-      </table>
+      <h2><span>Native Interactive Terminal (xterm.js)</span><span id="termStatus" class="pill warn">idle</span></h2>
+      <div class="row">
+        <select id="termTarget" style="min-width:200px;"></select>
+        <button class="btn ok" onclick="launchTerminal()">Open New Terminal</button>
+        <select id="termAttachSel" style="min-width:200px;"></select>
+        <button class="btn" onclick="attachSelectedSession()">Attach Session</button>
+        <button class="btn sm" onclick="toggleTermHeight()">Expand</button>
+        <button class="btn no sm" id="termKillBtn" onclick="killActiveTerminal()" style="display:none;">Kill Session</button>
+      </div>
+      <div id="xtermWrap" class="xterm-wrap"></div>
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2><span>SSH Profiles</span><span id="sshCount" class="pill ssh">0 profiles</span></h2>
+        <div id="sshList" class="muted">No SSH profiles configured.</div>
+        <div class="form-grid" style="border-top:1px solid var(--border);padding-top:10px;margin-top:10px;">
+          <div class="field"><label>Profile Name</label><input type="text" id="spName" placeholder="openwrt" /></div>
+          <div class="field"><label>Host / IP</label><input type="text" id="spHost" placeholder="192.168.1.1" /></div>
+          <div class="field"><label>Port</label><input type="number" id="spPort" value="22" min="1" max="65535" /></div>
+          <div class="field"><label>User</label><input type="text" id="spUser" placeholder="root" /></div>
+          <div class="field"><label>Key Path (optional)</label><input type="text" id="spKey" placeholder="~/.ssh/id_ed25519" /></div>
+          <div class="field"><label>Key Passphrase</label><input type="password" id="spPass" placeholder="optional" /></div>
+          <div class="field"><label>Password (fallback)</label><input type="password" id="spPwd" placeholder="optional" /></div>
+          <div class="field"><label>Description</label><input type="text" id="spDesc" placeholder="OpenWrt router 16MB/128MB" /></div>
+        </div>
+        <div class="row" style="margin-top:8px;justify-content:space-between;">
+          <label class="muted" style="font-size:0.75rem;"><input type="checkbox" id="spIns" /> Skip known_hosts (insecure)</label>
+          <div class="row">
+            <button class="btn sm" onclick="clearSSHForm()">Clear</button>
+            <button class="btn sm" onclick="testSSHFromForm()">Test</button>
+            <button class="btn sm" onclick="trustSSHFromForm()">Trust Host</button>
+            <button class="btn primary sm" onclick="saveSSHProfile()">Save Profile</button>
+          </div>
+        </div>
+        <div id="sshTestStatus" class="muted" style="margin-top:6px;"></div>
+      </section>
+
+      <section class="card">
+        <h2><span>Active PTY &amp; SSH Sessions</span><span id="execSessCount" class="pill run">0</span></h2>
+        <table>
+          <thead><tr><th>ID</th><th>Kind</th><th>Target</th><th>Status</th><th></th></tr></thead>
+          <tbody id="execBody"><tr><td colspan="5" class="muted">No active or recent sessions.</td></tr></tbody>
+        </table>
+      </section>
+    </div>
+  </div>
+
+  <!-- TAB 3: EXECUTION & LOGS -->
+  <div class="tab-pane" id="pane-logs">
+    <section class="card">
+      <h2><span>Execution History <span id="auditCount" class="pill run">0</span></span>
+        <div class="row">
+          <div class="row" id="auditFilters">
+            <button class="fbtn on" data-f="all" onclick="setAuditFilter('all')">All</button>
+            <button class="fbtn" data-f="ok" onclick="setAuditFilter('ok')">OK</button>
+            <button class="fbtn" data-f="err" onclick="setAuditFilter('err')">Errors</button>
+            <button class="fbtn" data-f="gate" onclick="setAuditFilter('gate')">Approval / Safety</button>
+            <button class="fbtn" data-f="ssh" onclick="setAuditFilter('ssh')">SSH</button>
+          </div>
+          <input type="text" id="qAudit" placeholder="Search tool, target, args, error..." oninput="drawAudit()" style="flex:0 1 220px;" />
+          <button class="btn sm" onclick="clearAudit()">Clear</button>
+        </div>
+      </h2>
+      <div id="auditList" class="muted">Waiting for MCP tool calls...</div>
     </section>
 
     <section class="card">
-      <h2>Available Tools (<span id="toolCount">6</span>)</h2>
-      <table>
-        <thead><tr><th>Tool</th><th>Calls</th><th>Errs</th><th>Avg ms</th><th>Role</th></tr></thead>
-        <tbody id="toolsBody"></tbody>
-      </table>
+      <h2><span>Verbose Server Logs <span id="logCount" class="pill ok">0</span></span>
+        <div class="row">
+          <div class="row" id="logFilters">
+            <button class="fbtn on" data-lf="all" onclick="setLogFilter('all')">All</button>
+            <button class="fbtn" data-lf="TOOL" onclick="setLogFilter('TOOL')">TOOL</button>
+            <button class="fbtn" data-lf="SSH" onclick="setLogFilter('SSH')">SSH</button>
+            <button class="fbtn" data-lf="GATE" onclick="setLogFilter('GATE')">GATE</button>
+            <button class="fbtn" data-lf="SAFE" onclick="setLogFilter('SAFE')">SAFE</button>
+            <button class="fbtn" data-lf="MCP" onclick="setLogFilter('MCP')">MCP</button>
+            <button class="fbtn" data-lf="ERR" onclick="setLogFilter('ERR')">ERR</button>
+          </div>
+          <span class="muted">Level:</span>
+          <select id="logLevel" onchange="setLogLevel(this.value)">
+            <option value="trace">trace</option><option value="debug">debug</option>
+            <option value="info">info</option><option value="warn">warn</option><option value="error">error</option>
+          </select>
+        </div>
+      </h2>
+      <div class="console" id="logConsole"></div>
     </section>
   </div>
 
-  <section class="card">
-    <h2><span>Safety Layer (Pre-Execution Hook)</span><span id="safeBadge" class="pill ok">active in all modes</span></h2>
-    <div id="safetyList" class="muted">No safety alerts triggered.</div>
-  </section>
-
-  <section class="card">
-    <h2>Host System Context</h2>
-    <div id="hostMeta" class="muted">Loading host metrics...</div>
-  </section>
-
-  <section class="card" id="execCard" style="display:none;">
-    <h2>Active Exec / PTY / SSH Sessions</h2>
-    <table>
-      <thead><tr><th>ID</th><th>Kind</th><th>Target</th><th>Status</th><th></th></tr></thead>
-      <tbody id="execBody"></tbody>
-    </table>
-  </section>
-
-  <section class="card">
-    <h2><span>Execution History <span id="auditCount" class="pill run">0</span></span>
-      <div class="row">
-        <div class="row" id="auditFilters">
-          <button class="fbtn on" data-f="all" onclick="setAuditFilter('all')">All</button>
-          <button class="fbtn" data-f="ok" onclick="setAuditFilter('ok')">OK</button>
-          <button class="fbtn" data-f="err" onclick="setAuditFilter('err')">Errors</button>
-          <button class="fbtn" data-f="gate" onclick="setAuditFilter('gate')">Approval / Safety</button>
-          <button class="fbtn" data-f="ssh" onclick="setAuditFilter('ssh')">SSH</button>
-        </div>
-        <input type="text" id="qAudit" placeholder="Search tool, target, args, error..." oninput="drawAudit()" style="flex:0 1 220px;" />
-        <button class="btn sm" onclick="clearAudit()">Clear</button>
+  <!-- TAB 4: CONFIG & SECURITY -->
+  <div class="tab-pane" id="pane-config">
+    <section class="card">
+      <h2>Execution &amp; Permission Mode</h2>
+      <div class="modes">
+        <button class="mbtn yolo" data-m="yolo" onclick="setMode('yolo')">
+          <strong>1. YOLO (Direct)</strong>
+          <span>Full unrestricted execution for files, PTY shells, and SSH without prompts.</span>
+        </button>
+        <button class="mbtn permission" data-m="permission" onclick="setMode('permission')">
+          <strong>2. Permission Mode</strong>
+          <span>Reads/searches run immediately. Mutating writes, manage ops, and exec pause for Approve/Deny.</span>
+        </button>
+        <button class="mbtn readonly" data-m="readonly" onclick="setMode('readonly')">
+          <strong>3. Read-Only</strong>
+          <span>Reads, searches, and session inspection only. All writes and commands blocked.</span>
+        </button>
       </div>
-    </h2>
-    <div id="auditList" class="muted">Waiting for MCP tool calls...</div>
-  </section>
+    </section>
 
-  <section class="card">
-    <h2><span>Verbose Server Logs <span id="logCount" class="pill ok">0</span></span>
-      <div class="row">
-        <div class="row" id="logFilters">
-          <button class="fbtn on" data-lf="all" onclick="setLogFilter('all')">All</button>
-          <button class="fbtn" data-lf="TOOL" onclick="setLogFilter('TOOL')">TOOL</button>
-          <button class="fbtn" data-lf="SSH" onclick="setLogFilter('SSH')">SSH</button>
-          <button class="fbtn" data-lf="GATE" onclick="setLogFilter('GATE')">GATE</button>
-          <button class="fbtn" data-lf="SAFE" onclick="setLogFilter('SAFE')">SAFE</button>
-          <button class="fbtn" data-lf="MCP" onclick="setLogFilter('MCP')">MCP</button>
-          <button class="fbtn" data-lf="ERR" onclick="setLogFilter('ERR')">ERR</button>
+    <div class="grid-2">
+      <section class="card">
+        <h2><span>Workspace &amp; Security</span>
+          <label class="muted" style="text-transform:none;font-size:0.78rem;"><input type="checkbox" id="togJail" onchange="setJail(this.checked)" /> Folder Jail</label>
+        </h2>
+        <div class="row">
+          <input type="text" id="projectInput" placeholder="/path/to/project" onkeydown="if(event.key==='Enter') setProject()" />
+          <button class="btn" onclick="setProject()">Set</button>
+          <button class="btn" id="pickBtn" onclick="pickFolder()">Browse</button>
         </div>
-        <span class="muted" style="text-transform:none;">Level:</span>
-        <select id="logLevel" onchange="setLogLevel(this.value)">
-          <option value="trace">trace</option><option value="debug">debug</option>
-          <option value="info">info</option><option value="warn">warn</option><option value="error">error</option>
-        </select>
-      </div>
-    </h2>
-    <div class="console" id="logConsole"></div>
-  </section>
+        <div id="recentList" style="margin-top:8px;"></div>
+      </section>
+
+      <section class="card">
+        <h2><span>Workspace Cache</span>
+          <div class="row">
+            <button class="btn sm" onclick="refreshCache()">Refresh</button>
+            <button class="btn sm" onclick="clearCache()">Clear</button>
+          </div>
+        </h2>
+        <div class="bar-bg"><div class="bar-fill" id="cBar"></div></div>
+        <div class="muted" id="cMeta"></div>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2><span>System Instructions</span><span id="instrMeta" class="pill ok">0 chars</span></h2>
+        <div class="field">
+          <label>Instruction File Path (optional, relative or absolute)</label>
+          <input type="text" id="instrFile" placeholder="e.g. GEMINI.md or ~/.config/agent-rules.md" />
+        </div>
+        <div class="field" style="margin-top:8px;">
+          <label>Custom Instructions Text (optional, combined with file if both set)</label>
+          <textarea id="instrText" placeholder="Enter additional system instructions for the AI..."></textarea>
+        </div>
+        <div class="row" style="margin-top:8px;justify-content:space-between;">
+          <span id="instrErr" class="muted"></span>
+          <button class="btn primary" onclick="saveInstructions()">Save Instructions</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2><span>Safety Layer (Pre-Execution Hook)</span><span class="pill ok">active in all modes</span></h2>
+        <div id="safetyList" class="muted">No safety alerts triggered.</div>
+      </section>
+    </div>
+  </div>
 </main>
 <div id="toast"></div>
 
 <script>
 const ADMIN = '__WEB2PC_ADMIN__', openIds = new Set();
-let S = { settings:{}, instructions_chars:0, instructions_err:'', platform:'', tunnel:{}, mcp_url:'', stats:{}, cache:{}, clients:[], tools:[], tool_metrics:[], sessions:0, execs:[], pending:[], audit:[], safety_events:[], logs:[] };
-let auditFilter = 'all', logFilter = 'all', term = null, fitAddon = null, termWS = null, activeTermId = '';
+let S = { settings:{}, instructions_chars:0, instructions_err:'', platform:'', host_info:{}, runtime:{}, timeseries:[], tunnel:{}, mcp_url:'', stats:{}, cache:{}, clients:[], tools:[], tool_metrics:[], sessions:0, execs:[], pending:[], audit:[], safety_events:[], logs:[] };
+let auditFilter = 'all', logFilter = 'all', term = null, fitAddon = null, termWS = null, activeTermId = '', chartSys = null, chartMCP = null;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cls = s => (s==='allowed'||s==='approved')?'ok':(s==='running'||s==='waiting_approval')?'warn':'err';
 const diffHtml = t => esc(t).split('\n').map(l => l.startsWith('+++')||l.startsWith('---')||l.startsWith('@@')?`<span class="dh">${l}</span>`:l.startsWith('+')?`<span class="da">${l}</span>`:l.startsWith('-')?`<span class="dd">${l}</span>`:l).join('\n');
+const fmtBytes = b => b >= 1048576 ? (b/1048576).toFixed(2)+' MB' : b >= 1024 ? (b/1024).toFixed(1)+' KB' : (b||0)+' B';
 
-function toast(m){const e=document.getElementById('toast');e.textContent=m;e.style.display='block';clearTimeout(window._t);window._t=setTimeout(()=>e.style.display='none',2800);}
+function toast(m){const e=document.getElementById('toast');e.textContent=m;e.style.display='block';clearTimeout(window._t);window._t=setTimeout(()=>e.style.display='none',2600);}
 async function api(u,b,method){const r=await fetch(u,{method:method||(b?'POST':'GET'),headers:{'Content-Type':'application/json','X-Web2Pc-Admin':ADMIN},body:b?JSON.stringify(b):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d;}
+
+function applyTheme(t){
+  document.documentElement.setAttribute('data-theme', t);
+  document.getElementById('themeBtn').textContent = t === 'light' ? 'Dark' : 'Light';
+  localStorage.setItem('w2p_theme', t);
+  if (chartSys) { chartSys.destroy(); chartSys = null; }
+  if (chartMCP) { chartMCP.destroy(); chartMCP = null; }
+  renderCharts();
+}
+function toggleTheme(){ applyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'); }
+applyTheme(localStorage.getItem('w2p_theme') || 'dark');
+
+function setTab(name){
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + name));
+  localStorage.setItem('w2p_tab', name);
+  if (name === 'terminal' && fitAddon && document.getElementById('xtermWrap').style.display === 'block') {
+    setTimeout(() => fitAddon.fit(), 30);
+  }
+  if (name === 'overview') setTimeout(() => renderCharts(), 20);
+}
+if (localStorage.getItem('w2p_tab')) setTab(localStorage.getItem('w2p_tab'));
 
 function render(){
   const st = S.settings || {}; const mode = st.mode || 'yolo';
@@ -336,16 +455,77 @@ function render(){
 
   renderInstructions(st);
   renderSSHProfiles(st.ssh_profiles || []);
-  renderLiveHeader();
-  const sf = S.safety_events || [];
-  document.getElementById('safetyList').innerHTML = sf.length ? sf.slice(0,25).map(e =>
-    `<div style="padding:4px 0;border-bottom:1px solid var(--border);font-size:0.78rem;"><span class="muted">${esc(e.ts)}</span> <span class="pill ${e.action==='block'?'err':'warn'}">${esc(e.action)}</span> <strong>${esc(e.tool)}</strong> (${esc(e.rule_id)}) — ${esc(e.reason)}</div>`
-  ).join('') : 'No safety alerts triggered.';
+  renderKPIs();
+  renderSystemDetails();
   renderCache();
   renderClientsAndTools();
   renderPendingAndExecs();
   drawAudit();
   renderLogs();
+  renderCharts();
+  const sf = S.safety_events || [];
+  document.getElementById('safetyList').innerHTML = sf.length ? sf.slice(0,25).map(e =>
+    `<div style="padding:4px 0;border-bottom:1px solid var(--border);font-size:0.76rem;"><span class="muted">${esc(e.ts)}</span> <span class="pill ${e.action==='block'?'err':'warn'}">${esc(e.action)}</span> <strong>${esc(e.tool)}</strong> (${esc(e.rule_id)}) — ${esc(e.reason)}</div>`
+  ).join('') : 'No safety alerts triggered.';
+}
+
+function renderKPIs(){
+  const gs = S.stats || {}, hi = S.host_info || {}, rt = S.runtime || {}, c = S.cache || {};
+  document.getElementById('hdrStats').textContent = `Calls: ${gs.total_calls||0} | Err: ${gs.total_errors||0} | Up: ${gs.uptime_sec||0}s`;
+  document.getElementById('kCalls').textContent = gs.total_calls || 0;
+  document.getElementById('kErrRate').textContent = `${gs.error_rate_pct||0}% errors · ${gs.safety_blocks||0} safety`;
+  document.getElementById('kHitRate').textContent = (c.hit_rate||0) + '%';
+  document.getElementById('kCacheSub').textContent = `${c.hits||0}/${c.misses||0} · ${c.avg_hit_us||0}µs hit`;
+  document.getElementById('kLat').textContent = (gs.avg_latency_ms||0) + ' ms';
+  document.getElementById('kClients').textContent = `${(S.clients||[]).length} clients · ${S.sessions||0} sessions`;
+  document.getElementById('kTraffic').textContent = fmtBytes((gs.total_req_bytes||0)+(gs.total_resp_bytes||0));
+  document.getElementById('kTokens').textContent = gs.total_tokens ? `${gs.total_tokens} tok · $${(gs.total_cost_usd||0).toFixed(4)}` : 'Tokens: — (client omitted)';
+  document.getElementById('kHost').textContent = `${Math.round(hi.cpu_pct||0)}% / ${Math.round(hi.mem_pct||0)}%`;
+  document.getElementById('kMem').textContent = `${hi.mem_avail_mb||0} / ${hi.mem_total_mb||0} MB free`;
+  document.getElementById('kHeap').textContent = `${rt.heap_alloc_mb||0} MB`;
+  document.getElementById('kGoroutines').textContent = `${rt.goroutines||0} goroutines · ${rt.num_gc||0} GC (${rt.last_gc_pause_ms||0}ms)`;
+}
+
+function renderSystemDetails(){
+  const hi = S.host_info || {}, hs = hi.static || {};
+  document.getElementById('hostSpec').textContent = hs.os ? `${hs.platform||hs.os} (${hs.arch}) · ${hs.cores||0}c/${hs.threads||0}t` : '';
+  document.getElementById('hostUp').textContent = hi.uptime_sec ? `Host up ${Math.floor(hi.uptime_sec/3600)}h` : '';
+  const disks = hi.disks || [];
+  document.getElementById('disksList').innerHTML = disks.length ? disks.map(d => {
+    const used = Math.max(0, (d.total_gb||0) - (d.free_gb||0));
+    const pct = d.total_gb > 0 ? Math.min(100, Math.round(used*100/d.total_gb)) : 0;
+    return `<div style="margin-bottom:7px;"><div class="row" style="justify-content:space-between;font-size:0.75rem;"><strong>${esc(d.mount)}</strong><span class="muted">${used.toFixed(1)}/${(d.total_gb||0).toFixed(1)} GB (${pct}%) · ${esc(d.kind||d.fs_type||'disk')}</span></div><div class="bar-bg" style="margin:3px 0;"><div class="bar-fill" style="width:${pct}%"></div></div></div>`;
+  }).join('') : 'No disk telemetry.';
+  const nets = hi.nets || [];
+  document.getElementById('netsList').innerHTML = nets.length ? nets.map(n =>
+    `<span class="nic-chip"><span class="pill ${n.up?'ok':'err'}" style="padding:1px 5px;font-size:0.62rem;">${n.up?'UP':'DN'}</span><strong>${esc(n.name)}</strong><span class="muted">${n.ipv4?'v4':''}${n.ipv6?' v6':''}</span></span>`
+  ).join('') : 'No interfaces.';
+}
+
+function renderCharts(){
+  if (!window.uPlot || !document.getElementById('pane-overview').classList.contains('on')) return;
+  const pts = S.timeseries || [];
+  if (pts.length < 2) return;
+  const xs = pts.map(p => p.ts), dark = document.documentElement.getAttribute('data-theme') !== 'light';
+  const gridCol = dark ? '#1f2937' : '#e2e8f0', textCol = dark ? '#8a96ad' : '#475569';
+  const mkOpts = (el, series) => ({
+    width: Math.max(260, el.clientWidth - 4), height: 195,
+    axes: [{stroke:textCol, grid:{stroke:gridCol}}, {stroke:textCol, grid:{stroke:gridCol}}],
+    scales: {x: {time: true}}, series
+  });
+  const elSys = document.getElementById('chartSys'), elMCP = document.getElementById('chartMCP');
+  if (!chartSys) {
+    chartSys = new uPlot(mkOpts(elSys, [{}, {label:'CPU %', stroke:'#38bdf8', width:2}, {label:'RAM %', stroke:'#22c55e', width:2}, {label:'Heap MB', stroke:'#a855f7', width:1.5}]),
+      [xs, pts.map(p=>p.cpu_pct), pts.map(p=>p.mem_pct), pts.map(p=>p.heap_mb)], elSys);
+  } else {
+    chartSys.setData([xs, pts.map(p=>p.cpu_pct), pts.map(p=>p.mem_pct), pts.map(p=>p.heap_mb)]);
+  }
+  if (!chartMCP) {
+    chartMCP = new uPlot(mkOpts(elMCP, [{}, {label:'Calls/2s', stroke:'#f59e0b', width:2}, {label:'Avg ms', stroke:'#ef4444', width:1.5}]),
+      [xs, pts.map(p=>p.calls_delta), pts.map(p=>p.avg_ms)], elMCP);
+  } else {
+    chartMCP.setData([xs, pts.map(p=>p.calls_delta), pts.map(p=>p.avg_ms)]);
+  }
 }
 
 function renderInstructions(st){
@@ -358,43 +538,26 @@ function renderInstructions(st){
 
 function renderSSHProfiles(list){
   document.getElementById('sshCount').textContent = `${list.length} profile${list.length===1?'':'s'}`;
-  const el = document.getElementById('sshList');
-  el.innerHTML = list.length ? list.map(p => {
+  document.getElementById('sshList').innerHTML = list.length ? list.map(p => {
     const authBits = [p.key_path ? 'key' : 'default/agent', p.has_passphrase ? 'passphrase' : '', p.has_password ? 'password' : '', p.insecure_host_key ? 'insecure-hk' : 'known_hosts'].filter(Boolean).join(' · ');
-    return `<div class="prof-card">
-      <div><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.user||'root')}@${esc(p.host)}:${p.port||22}</span>
-        <div class="muted" style="font-size:0.72rem;">${esc(authBits)}${p.description ? ' — ' + esc(p.description) : ''}</div></div>
-      <div class="row">
-        <button class="btn ok sm" onclick='openSSHTerminal(${JSON.stringify(p.name)})'>Terminal</button>
-        <button class="btn sm" onclick='testSSHByName(${JSON.stringify(p.name)})'>Test</button>
-        <button class="btn sm" onclick='editSSHProfile(${JSON.stringify(p.name)})'>Edit</button>
-        <button class="btn no sm" onclick='deleteSSHProfile(${JSON.stringify(p.name)})'>Delete</button>
-      </div>
-    </div>`;
+    return `<div class="prof-card"><div><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.user||'root')}@${esc(p.host)}:${p.port||22}</span><div class="muted" style="font-size:0.71rem;">${esc(authBits)}${p.description ? ' — ' + esc(p.description) : ''}</div></div><div class="row"><button class="btn ok sm" onclick='openSSHTerminal(${JSON.stringify(p.name)})'>Terminal</button><button class="btn sm" onclick='testSSHByName(${JSON.stringify(p.name)})'>Test</button><button class="btn sm" onclick='editSSHProfile(${JSON.stringify(p.name)})'>Edit</button><button class="btn no sm" onclick='deleteSSHProfile(${JSON.stringify(p.name)})'>Delete</button></div></div>`;
   }).join('') : 'No SSH profiles configured yet.';
-
   const sel = document.getElementById('termTarget'), prev = sel.value;
-  sel.innerHTML = '<option value="local">Local Shell</option>' + list.map(p =>
-    `<option value="ssh:${esc(p.name)}">SSH: ${esc(p.name)} (${esc(p.user||'root')}@${esc(p.host)})</option>`).join('');
+  sel.innerHTML = '<option value="local">Local Shell</option>' + list.map(p => `<option value="ssh:${esc(p.name)}">SSH: ${esc(p.name)} (${esc(p.user||'root')}@${esc(p.host)})</option>`).join('');
   if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
-}
-
-function renderLiveHeader(){
-  const hi = S.host_info || {}; const hs = hi.static || {};
-  document.getElementById('hostMeta').textContent = hs.os ? `${hs.platform||hs.os} ${hs.platform_version||''} (${hs.arch}) · CPU: ${hs.cpu_model||hs.arch} (${hs.cores||0}c/${hs.threads||0}t, ${Math.round(hi.cpu_pct||0)}%) · RAM: ${hi.mem_avail_mb||0}/${hi.mem_total_mb||0} MB · Up: ${hi.uptime_sec||0}s` : 'Loading...';
-  const gs = S.stats || {};
-  document.getElementById('hdrStats').textContent = `Calls: ${gs.total_calls||0} | Errors: ${gs.total_errors||0} | Safety Blocks: ${gs.safety_blocks||0} | Uptime: ${gs.uptime_sec||0}s`;
 }
 
 function renderCache(){
   const c = S.cache || {};
-  document.getElementById('cRate').textContent = (c.hit_rate||0) + '%';
-  document.getElementById('cHits').textContent = `${c.hits||0} / ${c.misses||0}`;
-  document.getElementById('cLat').textContent = `${c.avg_hit_us||0}µs / ${c.avg_miss_us||0}µs`;
-  document.getElementById('cAuto').textContent = c.auto_invalidations || 0;
   const pct = c.bytes_cap ? Math.min(100, Math.round((c.bytes_used||0)*100/c.bytes_cap)) : 0;
   document.getElementById('cBar').style.width = pct + '%';
-  document.getElementById('cMeta').textContent = `Cached: ${c.files||0} files, ${c.dirs||0} dirs (${((c.bytes_used||0)/1048576).toFixed(2)} / ${((c.bytes_cap||0)/1048576).toFixed(0)} MB) · Evictions: ${c.evictions||0} · Watcher: ${c.watcher_active?'fsnotify ON':'polling'}`;
+  const meta = `${c.files||0} files · ${c.dirs||0} dirs · ${((c.bytes_used||0)/1048576).toFixed(2)}/${((c.bytes_cap||0)/1048576).toFixed(0)} MB · ${c.watcher_active?'fsnotify ON':'polling'}`;
+  document.getElementById('cMeta').textContent = meta + ` · Evictions: ${c.evictions||0} · Auto-invalidations: ${c.auto_invalidations||0}`;
+  document.getElementById('cMetaShort').textContent = meta;
+  const hf = c.hot_files || [];
+  document.getElementById('hotFilesBody').innerHTML = hf.length ? hf.slice(0,8).map(f =>
+    `<tr><td style="font-family:monospace;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(f.path)}">${esc(f.path)}</td><td>${f.hits}</td><td class="muted">${fmtBytes(f.bytes)}</td></tr>`
+  ).join('') : '<tr><td colspan="3" class="muted">No cached reads yet.</td></tr>';
 }
 
 function renderClientsAndTools(){
@@ -407,8 +570,8 @@ function renderClientsAndTools(){
   const metrics = new Map((S.tool_metrics||[]).map(m => [m.name, m]));
   document.getElementById('toolCount').textContent = (S.tools||[]).length;
   document.getElementById('toolsBody').innerHTML = (S.tools||[]).map(t => {
-    const m = metrics.get(t.name) || {calls:0, errors:0, avg_ms:0};
-    return `<tr><td><strong>${esc(t.name)}</strong></td><td>${m.calls}</td><td>${m.errors}</td><td>${m.avg_ms}</td><td class="muted">${esc(t.mode)}</td></tr>`;
+    const m = metrics.get(t.name) || {calls:0, errors:0, min_ms:0, avg_ms:0, p95_ms:0, max_ms:0, total_bytes:0};
+    return `<tr><td><strong>${esc(t.name)}</strong></td><td>${m.calls}</td><td>${m.errors}</td><td class="muted">${m.min_ms||0}</td><td>${m.avg_ms||0}</td><td>${m.p95_ms||0}</td><td class="muted">${m.max_ms||0}</td><td class="muted">${fmtBytes(m.total_bytes)}</td></tr>`;
   }).join('');
 }
 
@@ -421,17 +584,19 @@ function renderPendingAndExecs(){
       <div class="row" style="justify-content:space-between;"><strong>${esc(req.tool)} — ${esc(req.summary)}</strong><span class="muted">${new Date(req.created_at).toLocaleTimeString()}</span></div>
       ${req.preview?`<pre>${diffHtml(req.preview)}</pre>`:''}
       <div class="row" style="margin-top:8px;">
-        <button class="btn ok" onclick="decide('${esc(req.id)}',true)">Approve</button>
-        <button class="btn no" onclick="decide('${esc(req.id)}',false)">Deny</button>
+        <button class="btn ok sm" onclick="decide('${esc(req.id)}',true)">Approve</button>
+        <button class="btn no sm" onclick="decide('${esc(req.id)}',false)">Deny</button>
         <input type="text" id="rsn-${esc(req.id)}" placeholder="Optional denial reason..." />
       </div>
     </div>`).join('');
 
   const ex = S.execs || [];
-  document.getElementById('execCard').style.display = ex.length ? 'block' : 'none';
-  document.getElementById('execBody').innerHTML = ex.map(x =>
-    `<tr><td><code>${esc(x.id)}</code></td><td>${esc(x.kind)}${x.profile?' ('+esc(x.profile)+')':''}</td><td><code>${esc(x.command)}</code></td><td>${esc(x.status)}</td><td class="row"><button class="btn sm" onclick='attachTerminal(${JSON.stringify(x.id)})'>Open</button>${x.status==='running'?`<button class="btn no sm" onclick="killExec('${esc(x.id)}')">Kill</button>`:''}</td></tr>`
-  ).join('');
+  const runningCount = ex.filter(x => x.status === 'running').length;
+  document.getElementById('tabSessBadge').textContent = runningCount;
+  document.getElementById('execSessCount').textContent = ex.length;
+  document.getElementById('execBody').innerHTML = ex.length ? ex.map(x =>
+    `<tr><td><code>${esc(x.id)}</code></td><td>${esc(x.kind)}${x.profile?' ('+esc(x.profile)+')':''}</td><td><code>${esc(x.command)}</code></td><td><span class="pill ${x.status==='running'?'ok':'warn'}">${esc(x.status)}</span></td><td class="row"><button class="btn sm" onclick='attachTerminal(${JSON.stringify(x.id)})'>Open</button>${x.status==='running'?`<button class="btn no sm" onclick="killExec('${esc(x.id)}')">Kill</button>`:''}</td></tr>`
+  ).join('') : '<tr><td colspan="5" class="muted">No active or recent sessions.</td></tr>';
 
   const att = document.getElementById('termAttachSel'), curA = att.value;
   att.innerHTML = ex.length ? ex.map(x => `<option value="${esc(x.id)}">${esc(x.id)} [${esc(x.kind)}/${esc(x.status)}] ${esc(x.profile||x.command)}</option>`).join('') : '<option value="">(no sessions)</option>';
@@ -440,21 +605,13 @@ function renderPendingAndExecs(){
 }
 
 function fmtUsageShort(a){
-  const u = a.usage || {};
-  const parts = [];
+  const u = a.usage || {}; const parts = [];
   if (u.total_tokens != null) parts.push(u.total_tokens + ' tok');
   else if (u.input_tokens != null || u.output_tokens != null) parts.push(`${u.input_tokens??0}/${u.output_tokens??0} tok`);
   if (u.cost_usd != null) parts.push('$' + Number(u.cost_usd).toFixed(4));
-  if (parts.length) return parts.join(' · ');
-  return `— · ${u.req_bytes||0}/${u.resp_bytes||0}B`;
+  return parts.length ? parts.join(' · ') : `— · ${u.req_bytes||0}/${u.resp_bytes||0}B`;
 }
-
-function setAuditFilter(f){
-  auditFilter = f;
-  document.querySelectorAll('#auditFilters .fbtn').forEach(b => b.classList.toggle('on', b.dataset.f === f));
-  drawAudit();
-}
-
+function setAuditFilter(f){ auditFilter = f; document.querySelectorAll('#auditFilters .fbtn').forEach(b => b.classList.toggle('on', b.dataset.f === f)); drawAudit(); }
 function matchesAuditFilter(a){
   if (auditFilter === 'ok') return a.status === 'allowed' || a.status === 'approved';
   if (auditFilter === 'err') return a.status !== 'allowed' && a.status !== 'approved' && a.status !== 'running' && a.status !== 'waiting_approval';
@@ -462,11 +619,11 @@ function matchesAuditFilter(a){
   if (auditFilter === 'ssh') return !!(a.ssh_profile || a.ssh_target);
   return true;
 }
-
 function drawAudit(){
   const q = (document.getElementById('qAudit').value||'').toLowerCase();
   const rows = (S.audit||[]).filter(a => matchesAuditFilter(a) && (!q || `${a.tool} ${a.status} ${a.decision} ${a.ssh_profile} ${a.ssh_target} ${a.target} ${a.error} ${a.args}`.toLowerCase().includes(q)));
   document.getElementById('auditCount').textContent = `${rows.length}/${(S.audit||[]).length}`;
+  document.getElementById('tabAuditBadge').textContent = (S.audit||[]).length;
   document.getElementById('auditList').innerHTML = rows.length ? rows.map(a => `
     <div class="log-item ${openIds.has(a.id)?'open':''}" id="a-${esc(a.id)}">
       <div class="lh" onclick="tog('${esc(a.id)}')">
@@ -492,132 +649,60 @@ function drawAudit(){
     </div>`).join('') : '<span class="muted">No matching tool calls.</span>';
 }
 
-function setLogFilter(f){
-  logFilter = f;
-  document.querySelectorAll('#logFilters .fbtn').forEach(b => b.classList.toggle('on', b.dataset.lf === f));
-  renderLogs();
-}
-
+function setLogFilter(f){ logFilter = f; document.querySelectorAll('#logFilters .fbtn').forEach(b => b.classList.toggle('on', b.dataset.lf === f)); renderLogs(); }
 function renderLogs(){
   const all = S.logs || [];
   const filtered = logFilter === 'all' ? all : all.filter(l => l.component === logFilter || (logFilter==='ERR' && (l.level==='error'||l.level==='warn')));
   document.getElementById('logCount').textContent = `${filtered.length}/${all.length}`;
-  const el = document.getElementById('logConsole');
-  el.innerHTML = filtered.map(l =>
+  document.getElementById('logConsole').innerHTML = filtered.map(l =>
     `<div><span class="muted">${esc(l.ts)}</span> [<strong>${esc(l.level.toUpperCase())}</strong>] [${esc(l.component)}] ${esc(l.message)}</div>`
   ).join('') || '<span class="muted">No matching log lines yet.</span>';
 }
 
 function editSSHProfile(name){
-  const p = (S.settings.ssh_profiles||[]).find(x => x.name === name);
-  if (!p) return;
-  document.getElementById('spName').value = p.name || '';
-  document.getElementById('spHost').value = p.host || '';
-  document.getElementById('spPort').value = p.port || 22;
-  document.getElementById('spUser').value = p.user || 'root';
-  document.getElementById('spKey').value = p.key_path || '';
-  document.getElementById('spPass').value = '';
+  const p = (S.settings.ssh_profiles||[]).find(x => x.name === name); if (!p) return;
+  document.getElementById('spName').value = p.name||''; document.getElementById('spHost').value = p.host||'';
+  document.getElementById('spPort').value = p.port||22; document.getElementById('spUser').value = p.user||'root';
+  document.getElementById('spKey').value = p.key_path||''; document.getElementById('spPass').value = '';
   document.getElementById('spPass').placeholder = p.has_passphrase ? 'Saved (leave blank to keep)' : 'optional';
-  document.getElementById('spPwd').value = '';
-  document.getElementById('spPwd').placeholder = p.has_password ? 'Saved (leave blank to keep)' : 'optional';
-  document.getElementById('spDesc').value = p.description || '';
-  document.getElementById('spIns').checked = !!p.insecure_host_key;
+  document.getElementById('spPwd').value = ''; document.getElementById('spPwd').placeholder = p.has_password ? 'Saved (leave blank to keep)' : 'optional';
+  document.getElementById('spDesc').value = p.description||''; document.getElementById('spIns').checked = !!p.insecure_host_key;
 }
-function clearSSHForm(){
-  ['spName','spHost','spUser','spKey','spPass','spPwd','spDesc'].forEach(id => document.getElementById(id).value='');
-  document.getElementById('spPort').value = 22; document.getElementById('spIns').checked = false;
-  document.getElementById('spPass').placeholder = 'optional'; document.getElementById('spPwd').placeholder = 'optional';
-  document.getElementById('sshTestStatus').textContent = '';
-}
-function readSSHForm(){
-  return {
-    name: document.getElementById('spName').value.trim(),
-    host: document.getElementById('spHost').value.trim(),
-    port: parseInt(document.getElementById('spPort').value, 10) || 22,
-    user: document.getElementById('spUser').value.trim() || 'root',
-    key_path: document.getElementById('spKey').value.trim(),
-    passphrase: document.getElementById('spPass').value,
-    password: document.getElementById('spPwd').value,
-    description: document.getElementById('spDesc').value.trim(),
-    insecure_host_key: document.getElementById('spIns').checked,
-  };
-}
-async function saveSSHProfile(){
-  try{ S.settings=(await api('/api/ssh/profiles', readSSHForm())).settings; clearSSHForm(); render(); toast('SSH profile saved'); }catch(e){ toast(e.message); }
-}
-async function deleteSSHProfile(name){
-  try{ S.settings=(await api('/api/ssh/profiles/'+encodeURIComponent(name), null, 'DELETE')).settings; render(); toast('Deleted '+name); }catch(e){ toast(e.message); }
-}
+function clearSSHForm(){ ['spName','spHost','spUser','spKey','spPass','spPwd','spDesc'].forEach(id=>document.getElementById(id).value=''); document.getElementById('spPort').value=22; document.getElementById('spIns').checked=false; document.getElementById('sshTestStatus').textContent=''; }
+function readSSHForm(){ return { name:document.getElementById('spName').value.trim(), host:document.getElementById('spHost').value.trim(), port:parseInt(document.getElementById('spPort').value,10)||22, user:document.getElementById('spUser').value.trim()||'root', key_path:document.getElementById('spKey').value.trim(), passphrase:document.getElementById('spPass').value, password:document.getElementById('spPwd').value, description:document.getElementById('spDesc').value.trim(), insecure_host_key:document.getElementById('spIns').checked }; }
+async function saveSSHProfile(){ try{ S.settings=(await api('/api/ssh/profiles', readSSHForm())).settings; clearSSHForm(); render(); toast('SSH profile saved'); }catch(e){ toast(e.message); } }
+async function deleteSSHProfile(name){ try{ S.settings=(await api('/api/ssh/profiles/'+encodeURIComponent(name), null, 'DELETE')).settings; render(); toast('Deleted '+name); }catch(e){ toast(e.message); } }
 async function testSSHByName(name){ await runSSHTest({profile: name}); }
-async function testSSHFromForm(){ const f = readSSHForm(); await runSSHTest({profile: f.name, host: f.host, port: f.port, user: f.user, key_path: f.key_path, passphrase: f.passphrase, password: f.password, insecure_host_key: f.insecure_host_key}); }
-async function runSSHTest(payload){
-  const el = document.getElementById('sshTestStatus'); el.textContent = 'Testing SSH connection...';
-  try{
-    const r = await api('/api/ssh/test', payload);
-    el.textContent = r.ok ? `OK: ${r.target} (${r.dial_ms}ms, auth=${r.auth_used||'key'}, fp=${r.fingerprint})` : `Failed: ${r.error}${r.fingerprint?' (fp='+r.fingerprint+')':''}`;
-  }catch(e){ el.textContent = 'Error: ' + e.message; }
-}
-async function trustSSHFromForm(){
-  const f = readSSHForm();
-  try{
-    const r = await api('/api/ssh/trust', {profile: f.name, host: f.host, port: f.port, user: f.user});
-    document.getElementById('sshTestStatus').textContent = `Host key pinned: ${r.target} (${r.key_type} ${r.fingerprint})`;
-    toast('Host key pinned');
-  }catch(e){ document.getElementById('sshTestStatus').textContent = 'Trust failed: ' + e.message; }
-}
-
-async function saveInstructions(){
-  try{
-    const d = await api('/api/instructions', {file: document.getElementById('instrFile').value.trim(), text: document.getElementById('instrText').value});
-    S.settings = d.settings; S.instructions_chars = d.instructions_chars; S.instructions_err = d.instructions_err || '';
-    renderInstructions(S.settings); toast('System instructions updated');
-  }catch(e){ toast(e.message); }
-}
+async function testSSHFromForm(){ const f=readSSHForm(); await runSSHTest({profile:f.name, host:f.host, port:f.port, user:f.user, key_path:f.key_path, passphrase:f.passphrase, password:f.password, insecure_host_key:f.insecure_host_key}); }
+async function runSSHTest(payload){ const el=document.getElementById('sshTestStatus'); el.textContent='Testing SSH connection...'; try{ const r=await api('/api/ssh/test', payload); el.textContent=r.ok?`OK: ${r.target} (${r.dial_ms}ms, auth=${r.auth_used||'key'}, fp=${r.fingerprint})`:`Failed: ${r.error}${r.fingerprint?' (fp='+r.fingerprint+')':''}`; }catch(e){ el.textContent='Error: '+e.message; } }
+async function trustSSHFromForm(){ const f=readSSHForm(); try{ const r=await api('/api/ssh/trust', {profile:f.name, host:f.host, port:f.port, user:f.user}); document.getElementById('sshTestStatus').textContent=`Host key pinned: ${r.target} (${r.key_type} ${r.fingerprint})`; toast('Host key pinned'); }catch(e){ document.getElementById('sshTestStatus').textContent='Trust failed: '+e.message; } }
+async function saveInstructions(){ try{ const d=await api('/api/instructions',{file:document.getElementById('instrFile').value.trim(), text:document.getElementById('instrText').value}); S.settings=d.settings; S.instructions_chars=d.instructions_chars; S.instructions_err=d.instructions_err||''; renderInstructions(S.settings); toast('System instructions updated'); }catch(e){ toast(e.message); } }
 
 function ensureXterm(){
-  const wrap = document.getElementById('xtermWrap');
-  wrap.style.display = 'block';
+  const wrap = document.getElementById('xtermWrap'); wrap.style.display = 'block';
   if (term) return;
   term = new window.Terminal({cursorBlink:true, fontSize:13, theme:{background:'#05070b', foreground:'#e6ebf5'}});
-  fitAddon = new window.FitAddon.FitAddon();
-  term.loadAddon(fitAddon);
-  term.open(wrap);
-  fitAddon.fit();
+  fitAddon = new window.FitAddon.FitAddon(); term.loadAddon(fitAddon); term.open(wrap); fitAddon.fit();
   term.onData(data => { if (termWS && termWS.readyState === 1) termWS.send(JSON.stringify({type:'input', data})); });
   term.onResize(({cols, rows}) => { if (termWS && termWS.readyState === 1) termWS.send(JSON.stringify({type:'resize', cols, rows})); });
   window.addEventListener('resize', () => { if (fitAddon && wrap.style.display==='block') fitAddon.fit(); });
 }
-
 async function launchTerminal(overrideTarget, overrideProfile){
-  ensureXterm(); fitAddon.fit();
+  setTab('terminal'); ensureXterm(); fitAddon.fit();
   const val = overrideProfile ? ('ssh:'+overrideProfile) : (overrideTarget || document.getElementById('termTarget').value);
-  const target = val.startsWith('ssh:') ? 'ssh' : 'local';
-  const profile = val.startsWith('ssh:') ? val.slice(4) : '';
-  try{
-    const d = await api('/api/sessions/start', {target, profile, cols: term.cols, rows: term.rows});
-    attachTerminal(d.session.id);
-  }catch(e){ toast(e.message); }
+  try{ const d = await api('/api/sessions/start', {target: val.startsWith('ssh:')?'ssh':'local', profile: val.startsWith('ssh:')?val.slice(4):'', cols: term.cols, rows: term.rows}); attachTerminal(d.session.id); }catch(e){ toast(e.message); }
 }
 function openSSHTerminal(name){ launchTerminal('ssh', name); }
 function attachSelectedSession(){ const id = document.getElementById('termAttachSel').value; if (id) attachTerminal(id); }
-
 function attachTerminal(id){
-  ensureXterm(); fitAddon.fit();
+  setTab('terminal'); ensureXterm(); fitAddon.fit();
   if (termWS) { termWS.close(); termWS = null; }
   term.reset(); activeTermId = id;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   termWS = new WebSocket(`${proto}//${location.host}/api/ws/terminal?admin=${encodeURIComponent(ADMIN)}&id=${encodeURIComponent(id)}`);
   termWS.binaryType = 'arraybuffer';
-  termWS.onopen = () => {
-    fitAddon.fit();
-    termWS.send(JSON.stringify({type:'resize', cols: term.cols, rows: term.rows}));
-    term.focus();
-    updateActiveTerminalBanner();
-  };
-  termWS.onmessage = ev => {
-    if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
-    else term.write(ev.data);
-  };
+  termWS.onopen = () => { fitAddon.fit(); termWS.send(JSON.stringify({type:'resize', cols: term.cols, rows: term.rows})); term.focus(); updateActiveTerminalBanner(); };
+  termWS.onmessage = ev => { term.write(ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : ev.data); };
   termWS.onclose = () => updateActiveTerminalBanner();
 }
 function updateActiveTerminalBanner(){
@@ -625,9 +710,7 @@ function updateActiveTerminalBanner(){
   if (!activeTermId){ badge.className='pill warn'; badge.textContent='idle'; kbtn.style.display='none'; return; }
   const sess = (S.execs||[]).find(x => x.id === activeTermId);
   const st = sess ? sess.status : (termWS && termWS.readyState===1 ? 'running' : 'closed');
-  badge.className = 'pill ' + (st==='running'?'ok':'warn');
-  badge.textContent = `${activeTermId} · ${st}`;
-  kbtn.style.display = st==='running' ? 'inline-block' : 'none';
+  badge.className = 'pill ' + (st==='running'?'ok':'warn'); badge.textContent = `${activeTermId} · ${st}`; kbtn.style.display = st==='running' ? 'inline-block' : 'none';
 }
 function toggleTermHeight(){ document.getElementById('xtermWrap').classList.toggle('tall'); if (fitAddon) setTimeout(()=>fitAddon.fit(), 30); }
 async function killActiveTerminal(){ if (activeTermId) await killExec(activeTermId); }
@@ -640,38 +723,35 @@ async function setLogLevel(v){try{S.settings=(await api('/api/settings',{log_lev
 async function setProject(ov){const path=ov||document.getElementById('projectInput').value.trim();if(!path)return;try{S.settings=(await api('/api/project',{path})).settings;render();toast('Workspace updated');}catch(e){toast(e.message);}}
 async function pickFolder(){const b=document.getElementById('pickBtn');b.disabled=true;try{const d=await api('/api/pick-folder',{});if(d.settings){S.settings=d.settings;render();}}catch(e){toast(e.message);}b.disabled=false;}
 async function restartTunnel(){try{await api('/api/tunnel/restart',{});toast('Restarting Cloudflare tunnel...');}catch(e){toast(e.message);}}
-async function refreshCache(){try{S.cache=(await api('/api/cache/refresh',{})).cache;renderCache();toast('Cache refreshed');}catch(e){toast(e.message);}}
-async function clearCache(){try{S.cache=(await api('/api/cache/clear',{})).cache;renderCache();toast('Cache cleared');}catch(e){toast(e.message);}}
+async function refreshCache(){try{S.cache=(await api('/api/cache/refresh',{})).cache;renderCache();renderKPIs();toast('Cache refreshed');}catch(e){toast(e.message);}}
+async function clearCache(){try{S.cache=(await api('/api/cache/clear',{})).cache;renderCache();renderKPIs();toast('Cache cleared');}catch(e){toast(e.message);}}
 async function decide(id,ok){const r=document.getElementById('rsn-'+id)?.value||'';try{await api('/api/approvals/'+encodeURIComponent(id),{approved:ok,reason:r});S.pending=S.pending.filter(x=>x.id!==id);render();}catch(e){toast(e.message);}}
 async function killExec(id){try{await api('/api/sessions/kill',{id});loadState();}catch(e){toast(e.message);}}
 async function clearAudit(){try{await api('/api/audit/clear',{});S.audit=[];openIds.clear();drawAudit();}catch(e){toast(e.message);}}
 function copyLink(){navigator.clipboard.writeText(document.getElementById('mcpUrl').value).then(()=>toast('MCP link copied'));}
-function copyAndOpen(url,name){
-  const v=document.getElementById('mcpUrl').value;
-  if(v && v.startsWith('http')) navigator.clipboard?.writeText(v).catch(()=>{});
-  toast('MCP link copied — add it in '+name+'!');
-  window.open(url,'_blank','noopener,noreferrer');
-}
+function copyAndOpen(url,name){const v=document.getElementById('mcpUrl').value;if(v&&v.startsWith('http'))navigator.clipboard?.writeText(v).catch(()=>{});toast('MCP link copied — add it in '+name+'!');window.open(url,'_blank','noopener,noreferrer');}
 
 function connectSSE(){
   const es = new EventSource('/api/events?admin='+encodeURIComponent(ADMIN));
   const st = document.getElementById('connStatus');
-  es.addEventListener('connected', ()=>{st.textContent='Live ●';loadState();});
-  es.onerror = ()=>{st.textContent='Reconnecting...';};
+  es.addEventListener('connected', ()=>{st.className='pill ok';st.textContent='Live ●';loadState();});
+  es.onerror = ()=>{st.className='pill warn';st.textContent='Reconnecting...';};
   es.addEventListener('state', ()=>loadState());
   es.addEventListener('tunnel_changed', ()=>loadState());
   es.addEventListener('execs_changed', ()=>loadState());
-  es.addEventListener('clients_changed', e=>{S.clients=JSON.parse(e.data);renderClientsAndTools();});
+  es.addEventListener('clients_changed', e=>{S.clients=JSON.parse(e.data);renderClientsAndTools();renderKPIs();});
   es.addEventListener('tool_metrics_changed', e=>{S.tool_metrics=JSON.parse(e.data);renderClientsAndTools();});
-  es.addEventListener('cache_changed', e=>{S.cache=JSON.parse(e.data);renderCache();});
-  es.addEventListener('stats', e=>{S.stats=JSON.parse(e.data);renderLiveHeader();});
+  es.addEventListener('cache_changed', e=>{S.cache=JSON.parse(e.data);renderCache();renderKPIs();});
+  es.addEventListener('stats', e=>{S.stats=JSON.parse(e.data);renderKPIs();});
   es.addEventListener('live_tick', e=>{
     const d=JSON.parse(e.data);
     if(d.host_info)S.host_info=d.host_info;
+    if(d.runtime)S.runtime=d.runtime;
+    if(d.sample){S.timeseries=[...(S.timeseries||[]),d.sample].slice(-120);}
     if(d.stats)S.stats=d.stats;
     if(d.cache)S.cache=d.cache;
     if(typeof d.sessions==='number')S.sessions=d.sessions;
-    renderLiveHeader();renderCache();renderClientsAndTools();
+    renderKPIs();renderSystemDetails();renderCache();renderClientsAndTools();renderCharts();
   });
   es.addEventListener('pending_added', e=>{const r=JSON.parse(e.data);S.pending=[...S.pending.filter(x=>x.id!==r.id),r];renderPendingAndExecs();});
   es.addEventListener('pending_resolved', e=>{const{id}=JSON.parse(e.data);S.pending=S.pending.filter(x=>x.id!==id);renderPendingAndExecs();});
