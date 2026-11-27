@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -316,7 +317,7 @@ func dialWithConfig(ctx context.Context, user, hostPort string, auths []ssh.Auth
 		Timeout:         15 * time.Second,
 	}
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", hostPort)
+	conn, err := dialTCPWithFallback(ctx, dialer, hostPort)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -411,7 +412,7 @@ func fetchRemoteHostKey(ctx context.Context, user, hostPort string) (ssh.PublicK
 		},
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", hostPort)
+	conn, err := dialTCPWithFallback(ctx, dialer, hostPort)
 	if err != nil {
 		return nil, "", err
 	}
@@ -450,6 +451,38 @@ func (m *Manager) appendWeb2PCKnownHost(hostPort string, key ssh.PublicKey) erro
 	defer f.Close()
 	_, err = fmt.Fprintln(f, line)
 	return err
+}
+
+func dialTCPWithFallback(ctx context.Context, dialer *net.Dialer, hostPort string) (net.Conn, error) {
+	conn, err := dialer.DialContext(ctx, "tcp", hostPort)
+	if err == nil {
+		return conn, nil
+	}
+	host, port, splitErr := net.SplitHostPort(hostPort)
+	if splitErr != nil || !strings.HasSuffix(strings.ToLower(host), ".local") {
+		return nil, err
+	}
+	if ip := resolveLocalNSS(ctx, host); ip != "" {
+		if c2, err2 := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip, port)); err2 == nil {
+			return c2, nil
+		}
+	}
+	return nil, err
+}
+
+func resolveLocalNSS(ctx context.Context, host string) string {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "getent", "ahosts", host).Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && net.ParseIP(fields[0]) != nil {
+			return fields[0]
+		}
+	}
+	return ""
 }
 
 func parseSSHTarget(user, host string, port int) (string, string) {

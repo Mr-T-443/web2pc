@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -474,7 +475,7 @@ func (s *Server) isLocalAdmin(r *http.Request) bool {
 		}
 	}
 	if s.lan {
-		return s.isLANHost(r.Host) && isPrivateOrLoopbackRemote(r.RemoteAddr)
+		return s.isLANHost(r.Host) && isLANRemote(r.RemoteAddr)
 	}
 	return s.isLoopbackHost(r.Host) && isLoopbackRemote(r.RemoteAddr)
 }
@@ -501,16 +502,39 @@ func isLoopbackRemote(remoteAddr string) bool {
 	return false
 }
 
-func isPrivateOrLoopbackRemote(remoteAddr string) bool {
-	var addr netip.Addr
-	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
-		addr = ap.Addr().Unmap()
-	} else if a, err := netip.ParseAddr(remoteAddr); err == nil {
-		addr = a.Unmap()
-	} else {
+func isLANRemote(remoteAddr string) bool {
+	addr, ok := parseRemoteAddr(remoteAddr)
+	if !ok {
 		return false
 	}
-	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
+		return true
+	}
+	return inLocalInterfaceSubnet(addr)
+}
+
+func parseRemoteAddr(remoteAddr string) (netip.Addr, bool) {
+	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	if a, err := netip.ParseAddr(remoteAddr); err == nil {
+		return a.Unmap(), true
+	}
+	return netip.Addr{}, false
+}
+
+func inLocalInterfaceSubnet(addr netip.Addr) bool {
+	ifaces, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	ip := net.IP(addr.AsSlice())
+	for _, ifa := range ifaces {
+		if ipNet, ok := ifa.(*net.IPNet); ok && !ipNet.IP.IsLoopback() && ipNet.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) hostAllowed(r *http.Request) bool {
