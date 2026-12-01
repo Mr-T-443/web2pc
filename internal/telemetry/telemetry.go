@@ -519,6 +519,9 @@ func (h *Hub) RecordSafety(ev SafetyEvent) {
 func (h *Hub) ListSafety() []SafetyEvent {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	if len(h.safety) == 0 {
+		return []SafetyEvent{}
+	}
 	return slices.Clone(h.safety)
 }
 

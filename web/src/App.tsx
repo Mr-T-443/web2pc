@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { useDashboard } from './hooks/useDashboard';
 import type { NavTab } from './types/api';
@@ -46,6 +47,7 @@ export function App() {
         copied={copied}
         onCopyLink={() => copyUrl(primaryUrl)}
       >
+        <ErrorBoundary resetKey={activeTab}>
         {activeTab === 'overview' && (
           <OverviewView
             state={state}
@@ -72,6 +74,7 @@ export function App() {
         {activeTab === 'settings' && (
           <SettingsView state={state} onNotify={notify} onRefresh={() => void refresh()} />
         )}
+        </ErrorBoundary>
       </Layout>
 
       {toasts.length > 0 && (

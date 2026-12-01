@@ -24,6 +24,8 @@ export function TerminalView({ state, onNotify, onRefresh }: TerminalViewProps) 
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 13,
+      lineHeight: 1.15,
+      scrollback: 5000,
       fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
       theme: {
         background: '#090b10',
@@ -34,16 +36,24 @@ export function TerminalView({ state, onNotify, onRefresh }: TerminalViewProps) 
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
-    fit.fit();
-    term.focus();
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/api/ws/terminal?admin=${encodeURIComponent(getAdminSecret())}&id=${encodeURIComponent(attachedId)}`;
     const ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
 
+    const syncSize = () => {
+      if (el.clientWidth < 40 || el.clientHeight < 40) return;
+      fit.fit();
+      term.refresh(0, Math.max(0, term.rows - 1));
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      }
+    };
+
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      syncSize();
+      term.focus();
     };
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
@@ -62,15 +72,20 @@ export function TerminalView({ state, onNotify, onRefresh }: TerminalViewProps) 
       }
     });
 
+    let rafId = 0;
     const ro = new ResizeObserver(() => {
-      fit.fit();
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-      }
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncSize);
     });
     ro.observe(el);
+    rafId = requestAnimationFrame(syncSize);
+    void document.fonts?.ready.then(() => {
+      term.clearTextureAtlas();
+      syncSize();
+    });
 
     return () => {
+      cancelAnimationFrame(rafId);
       ro.disconnect();
       onData.dispose();
       ws.close();
@@ -264,11 +279,11 @@ export function TerminalView({ state, onNotify, onRefresh }: TerminalViewProps) 
         </div>
 
         <div
-          className="overflow-hidden rounded-xl border"
+          className="overflow-hidden rounded-xl border p-3"
           style={{ backgroundColor: '#090b10', borderColor: 'var(--border-subtle)' }}
         >
           {attachedId ? (
-            <div ref={termHostRef} className="h-[420px] w-full p-2" />
+            <div ref={termHostRef} className="relative h-[440px] w-full overflow-hidden" />
           ) : (
             <div className="flex h-48 items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
               Launch or attach to a session above to open the live WebSocket terminal.

@@ -10,13 +10,20 @@ import (
 
 // RuntimeFlags holds CLI-equivalent startup options configurable via config.ini.
 type RuntimeFlags struct {
-	Port    int
-	LAN     *bool
-	LogJSON *bool
-	LogFile string
-	Quiet   *bool
-	NoOpen  *bool
-	Stdio   *bool
+	Port       int
+	RandomPort *bool
+	Bind       string
+	Hostname   string
+	LAN        *bool
+	IPv4Only   *bool
+	IPv6Only   *bool
+	NoTunnel   *bool
+	NoQR       *bool
+	LogJSON    *bool
+	LogFile    string
+	Quiet      *bool
+	NoOpen     *bool
+	Stdio      *bool
 }
 
 type iniSectionMap map[string]map[string]string
@@ -191,6 +198,8 @@ func (s *Store) applyINIServerNumbers(kv map[string]string) error {
 	}
 	s.settings.MaxConcurrency = max(1, min(s.settings.MaxConcurrency, 32))
 	s.iniRuntime.LogFile = kv["log_file"]
+	s.iniRuntime.Bind = strings.TrimSpace(kv["bind"])
+	s.iniRuntime.Hostname = strings.TrimSpace(kv["hostname"])
 	return applyINIRuntimeBools(kv, &s.iniRuntime)
 }
 
@@ -199,7 +208,12 @@ func applyINIRuntimeBools(kv map[string]string, rt *RuntimeFlags) error {
 		key string
 		dst **bool
 	}{
+		{"random_port", &rt.RandomPort},
 		{"lan", &rt.LAN},
+		{"ipv4_only", &rt.IPv4Only},
+		{"ipv6_only", &rt.IPv6Only},
+		{"no_tunnel", &rt.NoTunnel},
+		{"no_qr", &rt.NoQR},
 		{"log_json", &rt.LogJSON},
 		{"quiet", &rt.Quiet},
 		{"no_open", &rt.NoOpen},
@@ -418,12 +432,17 @@ const DefaultConfigINITemplate = `# Web2PC Configuration
 # Precedence: CLI flags > config.ini > ~/.web2pc/config.json > defaults
 
 [server]
-port = 9494
+port = 0                      # 0 = pick random unused port (e.g. set 9494 to pin)
+lan = false                   # true = expose WebUI on whole LAN (IPv4 + IPv6 + QR)
+# hostname =                  # optional hostname override (auto-detected if empty)
+# bind =                      # optional explicit bind IP (empty = dual-stack IPv4 + IPv6)
 # mode = yolo                 # yolo | permission | readonly
 cache_mb = 64
 max_concurrency = 8
 log_level = info              # trace | debug | info | warn | error
 log_json = false
+no_tunnel = false
+no_qr = false
 quiet = false
 no_open = false
 stdio = false

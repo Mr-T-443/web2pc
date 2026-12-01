@@ -20,6 +20,35 @@ export interface ToastItem {
   tone: 'info' | 'ok' | 'error';
 }
 
+function normalizeState(data: DashboardState): DashboardState {
+  return {
+    ...data,
+    settings: {
+      ...data.settings,
+      recent_projects: data.settings?.recent_projects ?? [],
+      ssh_profiles: data.settings?.ssh_profiles ?? [],
+    },
+    host_info: {
+      ...data.host_info,
+      disks: data.host_info?.disks ?? [],
+      nets: data.host_info?.nets ?? [],
+    },
+    cache: {
+      ...data.cache,
+      hot_files: data.cache?.hot_files ?? [],
+    },
+    timeseries: data.timeseries ?? [],
+    clients: data.clients ?? [],
+    tools: data.tools ?? [],
+    tool_metrics: data.tool_metrics ?? [],
+    execs: data.execs ?? [],
+    pending: data.pending ?? [],
+    audit: data.audit ?? [],
+    safety_events: data.safety_events ?? [],
+    logs: data.logs ?? [],
+  };
+}
+
 export function useDashboard() {
   const [state, setState] = useState<DashboardState | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
@@ -45,7 +74,7 @@ export function useDashboard() {
   const refresh = useCallback(async () => {
     try {
       const data = await apiRequest<DashboardState>('/api/state');
-      setState(data);
+      setState(normalizeState(data));
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to load state', 'error');
     }
@@ -84,10 +113,10 @@ export function useDashboard() {
         }
         return {
           ...prev,
-          host_info: tick.host_info,
+          host_info: { ...tick.host_info, disks: tick.host_info?.disks ?? [], nets: tick.host_info?.nets ?? [] },
           runtime: tick.runtime,
           stats: tick.stats,
-          cache: tick.cache,
+          cache: { ...tick.cache, hot_files: tick.cache?.hot_files ?? [] },
           sessions: tick.sessions,
           connection_modes: {
             ...prev.connection_modes,
@@ -105,17 +134,17 @@ export function useDashboard() {
 
     es.addEventListener('cache_changed', (e) => {
       const cache = JSON.parse((e as MessageEvent).data) as CacheMetrics;
-      setState((prev) => (prev ? { ...prev, cache } : prev));
+      setState((prev) => (prev ? { ...prev, cache: { ...cache, hot_files: cache?.hot_files ?? [] } } : prev));
     });
 
     es.addEventListener('clients_changed', (e) => {
       const clients = JSON.parse((e as MessageEvent).data) as ClientRecord[];
-      setState((prev) => (prev ? { ...prev, clients } : prev));
+      setState((prev) => (prev ? { ...prev, clients: clients ?? [] } : prev));
     });
 
     es.addEventListener('tool_metrics_changed', (e) => {
       const tool_metrics = JSON.parse((e as MessageEvent).data) as ToolMetric[];
-      setState((prev) => (prev ? { ...prev, tool_metrics } : prev));
+      setState((prev) => (prev ? { ...prev, tool_metrics: tool_metrics ?? [] } : prev));
     });
 
     es.addEventListener('pending_added', (e) => {
@@ -169,7 +198,7 @@ export function useDashboard() {
 
     es.addEventListener('safety_event', (e) => {
       const ev = JSON.parse((e as MessageEvent).data) as SafetyEvent;
-      setState((prev) => (prev ? { ...prev, safety_events: [ev, ...prev.safety_events].slice(0, 100) } : prev));
+      setState((prev) => (prev ? { ...prev, safety_events: [ev, ...(prev.safety_events ?? [])].slice(0, 100) } : prev));
     });
 
     return () => {

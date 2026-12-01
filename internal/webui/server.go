@@ -25,6 +25,7 @@ import (
 	"web2pc/internal/execx"
 	"web2pc/internal/gate"
 	"web2pc/internal/mcpserver"
+	"web2pc/internal/netinfo"
 	"web2pc/internal/safety"
 	"web2pc/internal/sysinfo"
 	"web2pc/internal/telemetry"
@@ -48,6 +49,7 @@ type Server struct {
 	sys     *sysinfo.Collector
 	lan     bool
 	stdio   bool
+	access  netinfo.AccessInfo
 	picking atomic.Bool
 	series  seriesRing
 
@@ -61,6 +63,9 @@ func (s *Server) SetLAN(enabled bool) { s.lan = enabled }
 
 // SetStdio records whether stdio MCP transport is active alongside HTTP.
 func (s *Server) SetStdio(enabled bool) { s.stdio = enabled }
+
+// SetAccess stores discovered dual-stack and LAN access URLs for /api/state.
+func (s *Server) SetAccess(info netinfo.AccessInfo) { s.access = info }
 
 func NewServer(
 	port int,
@@ -278,7 +283,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) connectionModes() map[string]any {
 	tun := s.tunnel.State()
 	lanDash := ""
-	if s.lan {
+	if s.lan && s.access.PrimaryURL != "" {
+		lanDash = s.access.PrimaryURL
+	} else if s.lan {
 		if host, err := os.Hostname(); err == nil && host != "" {
 			lanDash = fmt.Sprintf("http://%s:%d/", host, s.port)
 		}
@@ -289,6 +296,9 @@ func (s *Server) connectionModes() map[string]any {
 		"local_mcp_url":   fmt.Sprintf("http://127.0.0.1:%d/mcp/%s", s.port, s.store.Token()),
 		"lan_enabled":     s.lan,
 		"lan_url":         lanDash,
+		"dual_stack":      s.access.DualStack,
+		"hostname":        s.access.Hostname,
+		"access":          s.access,
 		"stdio_enabled":   s.stdio,
 		"tunnel_provider": tun.Provider,
 		"tunnel_mode":     tun.Mode,

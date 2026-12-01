@@ -21,6 +21,8 @@ const SAFETY_TOGGLES: Array<{ key: keyof SafetyPolicy; label: string; desc: stri
 
 export function ApprovalsView({ state, onNotify, onRefresh }: ApprovalsViewProps) {
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  const pending = state.pending ?? [];
+  const safetyEvents = state.safety_events ?? [];
 
   async function decide(id: string, approved: boolean) {
     try {
@@ -59,14 +61,14 @@ export function ApprovalsView({ state, onNotify, onRefresh }: ApprovalsViewProps
       >
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-            Pending Approval Queue ({state.pending.length})
+            Pending Approval Queue ({pending.length})
           </h2>
           <span className="font-mono-code text-xs" style={{ color: 'var(--text-muted)' }}>
             Timeout: {state.settings.approval_timeout_sec}s
           </span>
         </div>
 
-        {state.pending.length === 0 ? (
+        {pending.length === 0 ? (
           <div
             className="rounded-lg border border-dashed p-6 text-center text-sm"
             style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
@@ -75,7 +77,7 @@ export function ApprovalsView({ state, onNotify, onRefresh }: ApprovalsViewProps
           </div>
         ) : (
           <div className="space-y-3">
-            {state.pending.map((req) => (
+            {pending.map((req) => (
               <div
                 key={req.id}
                 className="rounded-xl border p-4"
@@ -166,15 +168,15 @@ export function ApprovalsView({ state, onNotify, onRefresh }: ApprovalsViewProps
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}
         >
           <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-            Safety Interception Feed ({state.safety_events.length})
+            Safety Interception Feed ({safetyEvents.length})
           </h2>
-          {state.safety_events.length === 0 ? (
+          {safetyEvents.length === 0 ? (
             <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
               No safety interventions recorded.
             </div>
           ) : (
             <div className="max-h-80 space-y-2 overflow-y-auto">
-              {state.safety_events.map((ev, i) => (
+              {safetyEvents.map((ev, i) => (
                 <div
                   key={`${ev.ts}-${ev.rule_id}-${i}`}
                   className="rounded-lg border p-3 text-xs"

@@ -437,20 +437,23 @@ func (m *Manager) appendWeb2PCKnownHost(hostPort string, key ssh.PublicKey) erro
 	if err := os.MkdirAll(filepath.Dir(khPath), 0o700); err != nil {
 		return err
 	}
-	line := knownhosts.Line([]string{knownhosts.Normalize(hostPort)}, key)
+	norm := knownhosts.Normalize(hostPort)
+	line := knownhosts.Line([]string{norm}, key)
 	raw, _ := os.ReadFile(khPath)
+	kept := make([]string, 0, 16)
 	for _, existing := range strings.Split(string(raw), "\n") {
-		if strings.TrimSpace(existing) == line {
-			return nil
+		trimmed := strings.TrimSpace(existing)
+		if trimmed == "" {
+			continue
 		}
+		fields := strings.Fields(trimmed)
+		if len(fields) >= 3 && fields[0] == norm {
+			continue
+		}
+		kept = append(kept, trimmed)
 	}
-	f, err := os.OpenFile(khPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = fmt.Fprintln(f, line)
-	return err
+	kept = append(kept, line)
+	return os.WriteFile(khPath, []byte(strings.Join(kept, "\n")+"\n"), 0o600)
 }
 
 func dialTCPWithFallback(ctx context.Context, dialer *net.Dialer, hostPort string) (net.Conn, error) {
