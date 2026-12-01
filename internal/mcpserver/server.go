@@ -27,7 +27,8 @@ import (
 
 const (
 	ServerName    = "web2pc"
-	ServerVersion = "2.3.3"
+	ServerVersion = "3.0.0"
+	sessionTTL    = 30 * time.Minute
 )
 
 type ToolDescriptor struct {
@@ -196,9 +197,16 @@ func (s *Server) Tools() []ToolDescriptor {
 }
 
 func (s *Server) ActiveSessions() int {
+	cutoff := time.Now().Add(-sessionTTL)
 	s.sessMu.RLock()
-	defer s.sessMu.RUnlock()
-	return len(s.sessions)
+	n := 0
+	for _, ts := range s.sessions {
+		if ts.After(cutoff) {
+			n++
+		}
+	}
+	s.sessMu.RUnlock()
+	return n
 }
 
 func (s *Server) ServeStdio(ctx context.Context) error {
@@ -279,8 +287,10 @@ func (s *Server) recordSessionMeta(req mcp.Request, meta remoteMeta) {
 	if sid == "" {
 		sid = meta.transport + "-" + meta.remote
 	}
+	now := time.Now()
 	s.sessMu.Lock()
-	s.sessions[sid] = time.Now()
+	s.sessions[sid] = now
+	s.pruneStaleSessionsLocked(now)
 	s.sessMu.Unlock()
 
 	if ir, ok := req.(*mcp.InitializeRequest); ok && ir.Params != nil {
@@ -293,6 +303,21 @@ func (s *Server) recordSessionMeta(req mcp.Request, meta remoteMeta) {
 		return
 	}
 	s.hub.RecordClient(sid, "", "", "", meta.transport, meta.remote)
+}
+
+func (s *Server) pruneStaleSessionsLocked(now time.Time) {
+	if len(s.sessions) < 32 {
+		return
+	}
+	cutoff := now.Add(-sessionTTL)
+	for k, ts := range s.sessions {
+		if ts.Before(cutoff) {
+			delete(s.sessions, k)
+			delete(s.seenSys, k)
+			delete(s.seenMode, k)
+			delete(s.seenInstrHash, k)
+		}
+	}
 }
 
 func (s *Server) registerTools() {

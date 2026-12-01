@@ -5,10 +5,12 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -29,8 +31,8 @@ import (
 	"web2pc/internal/tunnel"
 )
 
-//go:embed static/index.html static/vendor/*
-var staticFS embed.FS
+//go:embed all:dist
+var distFS embed.FS
 
 type Server struct {
 	port    int
@@ -45,6 +47,7 @@ type Server struct {
 	safety  *safety.Evaluator
 	sys     *sysinfo.Collector
 	lan     bool
+	stdio   bool
 	picking atomic.Bool
 	series  seriesRing
 
@@ -54,9 +57,10 @@ type Server struct {
 }
 
 // SetLAN enables dual-stack private-LAN access to the WebUI dashboard.
-func (s *Server) SetLAN(enabled bool) {
-	s.lan = enabled
-}
+func (s *Server) SetLAN(enabled bool) { s.lan = enabled }
+
+// SetStdio records whether stdio MCP transport is active alongside HTTP.
+func (s *Server) SetStdio(enabled bool) { s.stdio = enabled }
 
 func NewServer(
 	port int,
@@ -77,6 +81,22 @@ func NewServer(
 	}
 }
 
+// StartTelemetryLoop broadcasts a single shared 2s live_tick only while dashboard tabs are connected.
+func (s *Server) StartTelemetryLoop(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if s.hub.HasSubscribers() {
+				s.hub.Broadcast(telemetry.Event{Type: "live_tick", Data: s.liveSnapshot()})
+			}
+		}
+	}
+}
+
 func (s *Server) BaseURL(r *http.Request) string {
 	if pub := s.tunnel.State().PublicURL; pub != "" {
 		return pub
@@ -91,8 +111,17 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.auth.RegisterRoutes(mux)
 
+	subDist, _ := fs.Sub(distFS, "dist")
+	assetServer := http.FileServer(http.FS(subDist))
+
 	mux.HandleFunc("GET /{$}", s.handleIndex)
-	mux.Handle("GET /static/", http.FileServer(http.FS(staticFS)))
+	mux.HandleFunc("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		assetServer.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /favicon.svg", assetServer.ServeHTTP)
+
+	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("GET /api/events", s.handleSSE)
 	mux.HandleFunc("POST /api/mode", s.handleSetMode)
@@ -112,6 +141,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions/kill", s.handleKillSession)
 	mux.HandleFunc("GET /api/ws/terminal", s.handleTerminalWS)
 	mux.HandleFunc("POST /api/audit/clear", s.handleClearAudit)
+	mux.HandleFunc("POST /api/logs/clear", s.handleClearLogs)
 
 	mux.HandleFunc("/mcp", s.mcp.HandleHTTPMCP)
 	mux.HandleFunc("/sse", s.mcp.HandleLegacySSE)
@@ -176,9 +206,13 @@ func applyCORS(w http.ResponseWriter, p string) {
 	}
 }
 
+func isAdminPath(p string) bool {
+	return p == "/" || strings.HasPrefix(p, "/assets/") || p == "/favicon.svg" || strings.HasPrefix(p, "/api/")
+}
+
 func (s *Server) authorizeRequest(w http.ResponseWriter, r *http.Request, pathToken string) bool {
 	p := r.URL.Path
-	if p == "/" || strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/api/") {
+	if isAdminPath(p) {
 		return s.authorizeAdminAPI(w, r, p)
 	}
 	if !isPublicPath(p) && !s.auth.Authorized(r, pathToken) {
@@ -199,7 +233,7 @@ func (s *Server) authorizeAdminAPI(w http.ResponseWriter, r *http.Request, p str
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:")
 	if !strings.HasPrefix(p, "/api/") {
 		return true
 	}
@@ -215,15 +249,53 @@ func (s *Server) authorizeAdminAPI(w http.ResponseWriter, r *http.Request, p str
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
-	raw, err := staticFS.ReadFile("static/index.html")
+	raw, err := distFS.ReadFile("dist/index.html")
 	if err != nil {
-		http.Error(w, "UI missing", http.StatusInternalServerError)
+		http.Error(w, "WebUI bundle missing — run 'make web' before building", http.StatusInternalServerError)
 		return
 	}
 	html := strings.ReplaceAll(string(raw), "__WEB2PC_ADMIN__", s.auth.AdminSecret())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(html))
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	tun := s.tunnel.State()
+	stats := s.hub.Stats()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":          "ok",
+		"version":         mcpserver.ServerVersion,
+		"mode":            s.store.Mode(),
+		"uptime_sec":      stats.UptimeSec,
+		"tunnel_status":   tun.Status,
+		"mcp_sessions":    s.mcp.ActiveSessions(),
+		"sse_subscribers": s.hub.SubscriberCount(),
+		"goroutines":      runtime.NumGoroutine(),
+	})
+}
+
+func (s *Server) connectionModes() map[string]any {
+	tun := s.tunnel.State()
+	lanDash := ""
+	if s.lan {
+		if host, err := os.Hostname(); err == nil && host != "" {
+			lanDash = fmt.Sprintf("http://%s:%d/", host, s.port)
+		}
+	}
+	return map[string]any{
+		"port":            s.port,
+		"loopback_url":    fmt.Sprintf("http://127.0.0.1:%d/", s.port),
+		"local_mcp_url":   fmt.Sprintf("http://127.0.0.1:%d/mcp/%s", s.port, s.store.Token()),
+		"lan_enabled":     s.lan,
+		"lan_url":         lanDash,
+		"stdio_enabled":   s.stdio,
+		"tunnel_provider": tun.Provider,
+		"tunnel_mode":     tun.Mode,
+		"tunnel_status":   tun.Status,
+		"config_ini_path": s.store.ConfigINIPath(),
+		"sse_subscribers": s.hub.SubscriberCount(),
+	}
 }
 
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
@@ -236,9 +308,15 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	hostSnap := s.sys.Snapshot()
 	statsSnap := s.hub.Stats()
 	rtSnap := sysinfo.ProcessRuntime()
-	s.series.Record(hostSnap.CPUPct, hostSnap.MemPct, rtSnap.HeapAllocMB, statsSnap.TotalCalls, statsSnap.AvgLatencyMs)
+	s.series.Record(
+		hostSnap.CPUPct, hostSnap.MemPct, rtSnap.HeapAllocMB,
+		rtSnap.Goroutines, hostSnap.NetRxKBps, hostSnap.NetTxKBps,
+		statsSnap.TotalCalls, statsSnap.TotalErrors, statsSnap.AvgLatencyMs,
+	)
 	writeJSON(w, http.StatusOK, map[string]any{
+		"version":            mcpserver.ServerVersion,
 		"settings":           s.store.Redacted(),
+		"connection_modes":   s.connectionModes(),
 		"instructions_chars": len(combinedInstr),
 		"instructions_err":   instrErr,
 		"platform":           runtime.GOOS + "/" + runtime.GOARCH,
@@ -248,16 +326,16 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 		"tunnel":             tun,
 		"mcp_url":            mcpURL,
 		"stats":              statsSnap,
-		"cache":        s.cache.Stats(),
-		"clients":      s.hub.ListClients(),
-		"tools":        s.mcp.Tools(),
-		"tool_metrics": s.hub.ListToolMetrics(),
-		"sessions":     s.mcp.ActiveSessions(),
-		"execs":        s.exec.List(),
-		"pending":       s.gate.ListPending(),
-		"audit":         s.hub.ListAudit(),
-		"safety_events": s.hub.ListSafety(),
-		"logs":          s.hub.ListLogs(),
+		"cache":              s.cache.Stats(),
+		"clients":            s.hub.ListClients(),
+		"tools":              s.mcp.Tools(),
+		"tool_metrics":       s.hub.ListToolMetrics(),
+		"sessions":           s.mcp.ActiveSessions(),
+		"execs":              s.exec.List(),
+		"pending":            s.gate.ListPending(),
+		"audit":              s.hub.ListAudit(),
+		"safety_events":      s.hub.ListSafety(),
+		"logs":               s.hub.ListLogs(),
 	})
 }
 
@@ -270,13 +348,12 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 
 	ch, unsub := s.hub.Subscribe()
 	defer unsub()
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
-	liveTicker := time.NewTicker(2 * time.Second)
-	defer liveTicker.Stop()
 
 	fmt.Fprintf(w, "event: connected\ndata: {}\n\n")
 	flusher.Flush()
@@ -288,8 +365,6 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-keepalive.C:
 			fmt.Fprintf(w, ": ping\n\n")
 			flusher.Flush()
-		case <-liveTicker.C:
-			s.writeSSEEvent(w, flusher, "live_tick", s.liveSnapshot())
 		case ev, open := <-ch:
 			if !open {
 				return
@@ -303,14 +378,19 @@ func (s *Server) liveSnapshot() map[string]any {
 	hostSnap := s.sys.Snapshot()
 	statsSnap := s.hub.Stats()
 	rtSnap := sysinfo.ProcessRuntime()
-	pt := s.series.Record(hostSnap.CPUPct, hostSnap.MemPct, rtSnap.HeapAllocMB, statsSnap.TotalCalls, statsSnap.AvgLatencyMs)
+	pt := s.series.Record(
+		hostSnap.CPUPct, hostSnap.MemPct, rtSnap.HeapAllocMB,
+		rtSnap.Goroutines, hostSnap.NetRxKBps, hostSnap.NetTxKBps,
+		statsSnap.TotalCalls, statsSnap.TotalErrors, statsSnap.AvgLatencyMs,
+	)
 	return map[string]any{
-		"host_info": hostSnap,
-		"runtime":   rtSnap,
-		"sample":    pt,
-		"stats":     statsSnap,
-		"cache":     s.cache.Stats(),
-		"sessions":  s.mcp.ActiveSessions(),
+		"host_info":       hostSnap,
+		"runtime":         rtSnap,
+		"sample":          pt,
+		"stats":           statsSnap,
+		"cache":           s.cache.Stats(),
+		"sessions":        s.mcp.ActiveSessions(),
+		"sse_subscribers": s.hub.SubscriberCount(),
 	}
 }
 
@@ -333,15 +413,18 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.hub.Log(telemetry.LevelInfo, "SYS", "Permission mode switched -> %s", s.store.Get().Mode)
+	s.hub.Log(telemetry.LevelInfo, "SYS", "Permission mode switched -> %s", s.store.Mode())
 	writeJSON(w, http.StatusOK, map[string]any{"settings": s.store.Redacted()})
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		FolderJail *bool          `json:"folder_jail"`
-		LogLevel   string         `json:"log_level"`
-		Safety     *safety.Policy `json:"safety"`
+		FolderJail         *bool          `json:"folder_jail"`
+		LogLevel           string         `json:"log_level"`
+		Safety             *safety.Policy `json:"safety"`
+		ApprovalTimeoutSec *int           `json:"approval_timeout_sec"`
+		MaxConcurrency     *int           `json:"max_concurrency"`
+		MaxOutputChars     *int           `json:"max_output_chars"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
@@ -363,6 +446,10 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		s.hub.SetLevel(body.LogLevel)
 	}
+	if err := s.store.UpdateRuntimeLimits(body.ApprovalTimeoutSec, body.MaxConcurrency, body.MaxOutputChars); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"settings": s.store.Redacted()})
 }
 
@@ -376,7 +463,7 @@ func (s *Server) handleSetProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	root := s.store.Get().ProjectRoot
+	root := s.store.ProjectRoot()
 	_ = s.cache.StartWatcher(root)
 	go func() {
 		s.cache.RefreshAll(root, true)
@@ -404,7 +491,7 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	root := s.store.Get().ProjectRoot
+	root := s.store.ProjectRoot()
 	_ = s.cache.StartWatcher(root)
 	go func() {
 		s.cache.RefreshAll(root, true)
@@ -420,7 +507,7 @@ func (s *Server) handleRestartTunnel(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleRefreshCache(w http.ResponseWriter, _ *http.Request) {
-	s.cache.RefreshAll(s.store.Get().ProjectRoot, true)
+	s.cache.RefreshAll(s.store.ProjectRoot(), true)
 	m := s.cache.Stats()
 	s.hub.Log(telemetry.LevelInfo, "CACH", "Manual cache refresh (%d files, %d KB)", m.FilesCached, m.BytesUsed/1024)
 	s.hub.Broadcast(telemetry.Event{Type: "cache_changed", Data: m})
@@ -463,6 +550,11 @@ func (s *Server) handleKillSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleClearAudit(w http.ResponseWriter, _ *http.Request) {
 	s.hub.ClearAudit()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
+}
+
+func (s *Server) handleClearLogs(w http.ResponseWriter, _ *http.Request) {
+	s.hub.ClearLogs()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
 
@@ -604,3 +696,4 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
+

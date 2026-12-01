@@ -13,3 +13,7 @@
 !cmd/**
 !internal/
 !internal/**
+!web/
+!web/**
+web/node_modules/
+internal/webui/dist/

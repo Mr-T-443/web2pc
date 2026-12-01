@@ -1,11 +1,18 @@
 package sysinfo
 
-import "runtime"
+import (
+	"os"
+	"runtime"
+)
 
-// RuntimeStats reports lightweight Go process memory, goroutine, and GC telemetry.
+// RuntimeStats reports lightweight Go process memory, goroutine, GC, and process metadata.
 type RuntimeStats struct {
+	PID          int     `json:"pid"`
+	GoVersion    string  `json:"go_version"`
+	NumCPU       int     `json:"num_cpu"`
 	HeapAllocMB  float64 `json:"heap_alloc_mb"`
 	SysMB        float64 `json:"sys_mb"`
+	HeapObjects  uint64  `json:"heap_objects"`
 	Goroutines   int     `json:"goroutines"`
 	NumGC        uint32  `json:"num_gc"`
 	LastGCPauseM float64 `json:"last_gc_pause_ms"`
@@ -21,14 +28,23 @@ func ProcessRuntime() RuntimeStats {
 		pauseMs = float64(ms.PauseNs[idx]) / 1e6
 	}
 	return RuntimeStats{
+		PID:          os.Getpid(),
+		GoVersion:    runtime.Version(),
+		NumCPU:       runtime.NumCPU(),
 		HeapAllocMB:  round1Dec(float64(ms.HeapAlloc) / (1024 * 1024)),
 		SysMB:        round1Dec(float64(ms.Sys) / (1024 * 1024)),
+		HeapObjects:  ms.HeapObjects,
 		Goroutines:   runtime.NumGoroutine(),
 		NumGC:        ms.NumGC,
-		LastGCPauseM: float64(int(pauseMs*100)) / 100,
+		LastGCPauseM: round2Dec(pauseMs),
 	}
 }
 
 func round1Dec(v float64) float64 {
 	return float64(int(v*10)) / 10
 }
+
+func round2Dec(v float64) float64 {
+	return float64(int(v*100)) / 100
+}
+

@@ -224,6 +224,11 @@ func (h *Hub) HasSubscribers() bool {
 	return h.subCount.Load() > 0
 }
 
+// SubscriberCount returns the number of active dashboard SSE subscribers.
+func (h *Hub) SubscriberCount() int64 {
+	return h.subCount.Load()
+}
+
 func (h *Hub) Broadcast(ev Event) {
 	if h.subCount.Load() == 0 {
 		return
@@ -415,6 +420,17 @@ func (h *Hub) ClearAudit() {
 	h.mu.Unlock()
 	if h.subCount.Load() > 0 {
 		h.Broadcast(Event{Type: "audit_cleared", Data: map[string]bool{"ok": true}})
+	}
+}
+
+// ClearLogs empties the in-memory diagnostic log ring buffer and notifies subscribers.
+func (h *Hub) ClearLogs() {
+	h.mu.Lock()
+	h.logHead = 0
+	h.logCount = 0
+	h.mu.Unlock()
+	if h.subCount.Load() > 0 {
+		h.Broadcast(Event{Type: "logs_cleared", Data: map[string]bool{"ok": true}})
 	}
 }
 

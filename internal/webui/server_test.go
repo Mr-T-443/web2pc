@@ -62,8 +62,11 @@ func TestRouterSecurityAndEndpoints(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:55555"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET / status=%d", rec.Code)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), admin) || strings.Contains(rec.Body.String(), "__WEB2PC_ADMIN__") {
+		t.Fatalf("GET / status=%d missing injected admin secret", rec.Code)
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+		t.Fatalf("expected strict script-src CSP, got %q", csp)
 	}
 
 	// Non-loopback RemoteAddr must be rejected on / even with Host=127.0.0.1
@@ -108,27 +111,17 @@ func TestRouterSecurityAndEndpoints(t *testing.T) {
 			t.Fatalf("%s /mcp/tok123 status=%d", m, rec.Code)
 		}
 	}
-
-	// Vendor xterm assets served cleanly on loopback & blocked externally
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/static/vendor/xterm.min.js", nil)
-	req.Host = "127.0.0.1:9494"
-	req.RemoteAddr = "127.0.0.1:55555"
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.Len() < 10_000 {
-		t.Fatalf("expected embedded xterm.min.js, status=%d len=%d", rec.Code, rec.Body.Len())
-	}
 }
 
 func TestTelemetryDashboardAssetsAndState(t *testing.T) {
 	h, admin := newTestWebUI(t)
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/static/vendor/uPlot.iife.min.js", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/", nil)
 	req.Host = "127.0.0.1:9494"
 	req.RemoteAddr = "127.0.0.1:55555"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.Len() < 10_000 {
-		t.Fatalf("expected embedded uPlot.iife.min.js, status=%d len=%d", rec.Code, rec.Body.Len())
+	if rec.Code != http.StatusOK || rec.Body.Len() < 100 {
+		t.Fatalf("expected embedded index.html, status=%d len=%d", rec.Code, rec.Body.Len())
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9494/api/state", nil)

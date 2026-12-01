@@ -411,6 +411,46 @@ func (s *Store) SetLogLevel(level string) error {
 	return nil
 }
 
+// UpdateRuntimeLimits validates and updates live runtime tuning parameters.
+func (s *Store) UpdateRuntimeLimits(approvalSec, maxConc, maxOut *int) error {
+	if err := validateOptionalRange("approval_timeout_sec", approvalSec, 10, 3600); err != nil {
+		return err
+	}
+	if err := validateOptionalRange("max_concurrency", maxConc, 1, 32); err != nil {
+		return err
+	}
+	if err := validateOptionalRange("max_output_chars", maxOut, 4000, 500000); err != nil {
+		return err
+	}
+	changed := false
+	s.mu.Lock()
+	if approvalSec != nil {
+		s.settings.ApprovalTimeoutSec = *approvalSec
+		changed = true
+	}
+	if maxConc != nil {
+		s.settings.MaxConcurrency = *maxConc
+		changed = true
+	}
+	if maxOut != nil {
+		s.settings.MaxOutputChars = *maxOut
+		changed = true
+	}
+	snap := s.snapshotLocked()
+	s.mu.Unlock()
+	if changed {
+		s.persistAndNotify(snap)
+	}
+	return nil
+}
+
+func validateOptionalRange(name string, ptr *int, lo, hi int) error {
+	if ptr != nil && (*ptr < lo || *ptr > hi) {
+		return fmt.Errorf("%s must be between %d and %d", name, lo, hi)
+	}
+	return nil
+}
+
 func (s *Store) SetProject(path string) error {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
@@ -495,7 +535,7 @@ func (s *Store) snapshotLocked() Settings {
 
 func (s *Store) persistAndNotify(snap Settings) {
 	if b, err := json.MarshalIndent(snap, "", "  "); err == nil {
-		_ = os.WriteFile(s.cfgFile, b, 0o600)
+		_ = writeAtomicFile(s.cfgFile, append(b, '\n'), 0o600)
 	}
 	s.mu.RLock()
 	fn := s.onChange
@@ -561,4 +601,12 @@ func pushRecent(list []string, item string) []string {
 		}
 	}
 	return out
+}
+
+func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

@@ -24,7 +24,7 @@
 
 ### Step 1: Install `web2pc`
 - **Option A — Download binary:** Grab your OS/arch binary from [GitHub Releases](https://github.com/Mr-T-443/web2pc/releases), mark executable (`chmod +x web2pc-*`), and move it to your `PATH` (e.g. `~/.local/bin/web2pc`).
-- **Option B — Build from source (requires Go 1.22+):**
+- **Option B — Build from source (requires Go 1.24+ and Node.js 20+ at build time only; end users need zero runtime dependencies):**
   ```bash
   git clone https://github.com/Mr-T-443/web2pc.git
   cd web2pc

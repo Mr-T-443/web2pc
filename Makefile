@@ -1,6 +1,9 @@
 BIN := web2pc
 PKG := ./cmd/web2pc
+WEB_DIR := web
+WEB_DIST := internal/webui/dist
 GO := $(shell command -v go 2>/dev/null)
+NPM := $(shell command -v npm 2>/dev/null)
 LIZARD := $(shell command -v lizard 2>/dev/null)
 SCCACHE := $(shell command -v sccache 2>/dev/null)
 CCACHE := $(shell command -v ccache 2>/dev/null)
@@ -17,22 +20,44 @@ CGO_CC := gcc
 endif
 
 ifeq ($(GO),)
-$(error "go toolchain not found in PATH — install Go 1.22+ before building")
+$(error "go toolchain not found in PATH — install Go 1.24+ before building")
 endif
 
-.PHONY: run debug release native cross-build kill download install uninstall test clean audit pgo
+.PHONY: run debug release native cross-build kill download install uninstall test clean clean-all audit pgo web web-install web-check web-dev
+
+web-install:
+ifeq ($(NPM),)
+	$(error "npm not found in PATH — Node.js/npm is required at build time to compile web/")
+endif
+	@cd $(WEB_DIR) && if [ -f package-lock.json ]; then $(NPM) ci; else $(NPM) install; fi
+
+web-check:
+	@cd $(WEB_DIR) && $(NPM) run typecheck
+
+web:
+ifeq ($(NPM),)
+	$(error "npm not found in PATH — Node.js/npm is required at build time to compile web/")
+endif
+	@if [ ! -d "$(WEB_DIR)/node_modules" ]; then $(MAKE) web-install; fi
+	@cd $(WEB_DIR) && $(NPM) run build
+
+web-dev:
+	@cd $(WEB_DIR) && $(NPM) run dev
+
+$(WEB_DIST)/index.html:
+	@$(MAKE) web
 
 run: release
 	./$(BIN)
 
-debug:
+debug: $(WEB_DIST)/index.html
 	CC="$(CGO_CC)" CGO_ENABLED=1 $(GO) build -race -gcflags="all=-N -l" -o $(BIN) $(PKG)
 	./$(BIN)
 
-release:
+release: $(WEB_DIST)/index.html
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN) $(PKG)
 
-native:
+native: $(WEB_DIST)/index.html
 	@arch=$$(uname -m); \
 	if [ "$$arch" = "aarch64" ] || [ "$$arch" = "arm64" ]; then \
 		GOARM64=v8.0,crypto CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN) $(PKG); \
@@ -42,7 +67,7 @@ native:
 		CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN) $(PKG); \
 	fi
 
-cross-build:
+cross-build: $(WEB_DIST)/index.html
 	@mkdir -p dist
 	@printf '%s\n' \
 		linux/amd64 linux/arm64 linux/arm linux/mipsle \
@@ -72,18 +97,23 @@ uninstall:
 	rm -f $(PREFIX)/$(BIN) $(BIN)
 	rm -rf dist
 
-test:
+test: $(WEB_DIST)/index.html
 	$(GO) test -race -v ./...
 
 clean:
 	rm -rf $(BIN) $(BIN).exe dist *.test *.out coverage.txt
 
+clean-all: clean
+	rm -rf $(WEB_DIST) $(WEB_DIR)/node_modules
+
 audit:
 ifeq ($(LIZARD),)
 	$(error "lizard not found in PATH — install lizard to run complexity audit")
 endif
-	$(LIZARD) -C 10 -w -x "*/vendor/*" cmd/ internal/
+	$(LIZARD) -C 10 -w -x "*/vendor/*" -x "*/dist/*" cmd/ internal/
 	$(GO) vet ./...
+	@if [ -d "$(WEB_DIR)/node_modules" ]; then cd $(WEB_DIR) && $(NPM) run typecheck; fi
 
-pgo:
+pgo: $(WEB_DIST)/index.html
 	$(GO) test -run=^$$ -bench=BenchmarkMCP -benchtime=2s -cpuprofile=$(PKG)/default.pgo ./internal/mcpserver
+
