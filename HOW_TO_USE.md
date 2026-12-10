@@ -103,6 +103,7 @@ key_path = ~/.ssh/id_ed25519
 Copy the **MCP URL** printed at startup (or from the WebUI **Overview** tab) and add it to your MCP client (e.g., Claude Desktop, Cursor, Antigravity, or any Streamable HTTP MCP client):
 
 - **Remote / Tunnel:** `https://<subdomain>.trycloudflare.com/mcp/<token>`
+- **Tailscale Funnel (permanent HTTPS, no cloudflared):** `https://<host>.<tailnet>.ts.net/mcp/<token>` — run `tailscale funnel --bg 9494` and start `web2pc -no-tunnel -port 9494 -public-url https://<host>.<tailnet>.ts.net .`
 - **Local:** `http://127.0.0.1:<port>/mcp/<token>`
 
 ### Stdio Mode

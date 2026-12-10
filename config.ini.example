@@ -7,6 +7,8 @@
 [server]
 port = 9494
 lan = false                   # true = allow LAN IPv4/IPv6 + hostname access to WebUI (headless devices)
+no_tunnel = false             # true = disable cloudflared (use with Tailscale Funnel or LAN-only)
+# public_url = https://mybox.tailnet.ts.net  # explicit public HTTPS base URL for Tailscale Funnel / reverse proxy
 # project_root = /path/to/project
 # mode = yolo                 # yolo | permission | readonly
 cache_mb = 64
