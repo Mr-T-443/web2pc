@@ -258,3 +258,72 @@ func TestSSHProfileAPIInstructionsAndTerminalWebSocket(t *testing.T) {
 		acc.Write(msg)
 	}
 }
+
+func TestTailscaleFunnelBaseURLAndSecurity(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+	t.Setenv("WEB2PC_HOME", home)
+	st, err := config.Load(config.LoadOptions{ProjectDir: proj, TokenOverride: "tok123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, _ := telemetry.NewHub("error", false, true, "")
+	t.Cleanup(hub.Close)
+	c := cache.New(8, nil)
+	fsSvc := fsops.NewService(st, c)
+	em := execx.NewManager(nil)
+	t.Cleanup(em.StopAll)
+	gm := gate.NewManager(hub)
+	tm := tunnel.NewManager(home, 9494, "", "", nil)
+	var srv *Server
+	am := auth.NewManager(home, "tok123", func(r *http.Request) string { return srv.BaseURL(r) })
+	eval := safety.NewEvaluator(home, safety.DefaultPolicy())
+	sysCol := sysinfo.NewCollector()
+	ms := mcpserver.New(st, hub, c, fsSvc, em, gm, am, eval, sysCol)
+	srv = NewServer(9494, st, hub, c, gm, em, tm, am, ms, eval, sysCol)
+	srv.SetLAN(false)
+	tsHost := "box.tail1234.ts.net"
+	tsBase := "https://" + tsHost
+	srv.SetPublicURL(tsBase + "/")
+	h := srv.Handler()
+
+	// OAuth metadata via Tailscale Funnel must return tsBase even with -lan=false
+	req := httptest.NewRequest(http.MethodGet, "http://"+tsHost+"/.well-known/oauth-protected-resource", nil)
+	req.Host = tsHost
+	req.RemoteAddr = "127.0.0.1:44444"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Tailscale-Funnel-Request", "?1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /.well-known/oauth-protected-resource via Funnel, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"resource":"`+tsBase+`/mcp"`) {
+		t.Fatalf("unexpected oauth resource metadata: %s", rec.Body.String())
+	}
+
+	// MCP endpoint with token via Funnel must succeed
+	req = httptest.NewRequest(http.MethodGet, "http://"+tsHost+"/mcp/tok123", nil)
+	req.Host = tsHost
+	req.RemoteAddr = "127.0.0.1:44444"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Tailscale-Funnel-Request", "?1")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /mcp/tok123 via Funnel, got %d", rec.Code)
+	}
+
+	// Admin UI / over Funnel MUST return 404 even with LAN enabled
+	srv.SetLAN(true)
+	req = httptest.NewRequest(http.MethodGet, "http://"+tsHost+"/", nil)
+	req.Host = tsHost
+	req.RemoteAddr = "127.0.0.1:44444"
+	req.Header.Set("Tailscale-Funnel-Request", "?1")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on / via Funnel, got %d", rec.Code)
+	}
+}

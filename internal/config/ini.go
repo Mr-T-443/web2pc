@@ -14,6 +14,7 @@ type RuntimeFlags struct {
 	RandomPort *bool
 	Bind       string
 	Hostname   string
+	PublicURL  string
 	LAN        *bool
 	IPv4Only   *bool
 	IPv6Only   *bool
@@ -200,6 +201,7 @@ func (s *Store) applyINIServerNumbers(kv map[string]string) error {
 	s.iniRuntime.LogFile = kv["log_file"]
 	s.iniRuntime.Bind = strings.TrimSpace(kv["bind"])
 	s.iniRuntime.Hostname = strings.TrimSpace(kv["hostname"])
+	s.iniRuntime.PublicURL = strings.TrimSpace(kv["public_url"])
 	return applyINIRuntimeBools(kv, &s.iniRuntime)
 }
 

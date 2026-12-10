@@ -47,8 +47,9 @@ type Server struct {
 	mcp     *mcpserver.Server
 	safety  *safety.Evaluator
 	sys     *sysinfo.Collector
-	lan     bool
-	stdio   bool
+	lan       bool
+	stdio     bool
+	publicURL string
 	access  netinfo.AccessInfo
 	picking atomic.Bool
 	series  seriesRing
@@ -66,6 +67,11 @@ func (s *Server) SetStdio(enabled bool) { s.stdio = enabled }
 
 // SetAccess stores discovered dual-stack and LAN access URLs for /api/state.
 func (s *Server) SetAccess(info netinfo.AccessInfo) { s.access = info }
+
+// SetPublicURL pins an external HTTPS base URL (such as a Tailscale Funnel URL).
+func (s *Server) SetPublicURL(raw string) {
+	s.publicURL = strings.TrimRight(strings.TrimSpace(raw), "/")
+}
 
 func NewServer(
 	port int,
@@ -103,13 +109,62 @@ func (s *Server) StartTelemetryLoop(ctx context.Context) {
 }
 
 func (s *Server) BaseURL(r *http.Request) string {
+	if reqURL := s.requestPublicBaseURL(r); reqURL != "" {
+		return reqURL
+	}
+	if s.publicURL != "" {
+		return s.publicURL
+	}
 	if pub := s.tunnel.State().PublicURL; pub != "" {
 		return pub
 	}
 	if r != nil && r.Host != "" {
-		return "http://" + r.Host
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		return scheme + "://" + r.Host
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d", s.port)
+}
+
+func (s *Server) requestPublicBaseURL(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	host := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0])
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" || s.isLoopbackHost(host) {
+		return ""
+	}
+	if s.publicURL != "" {
+		if u, err := url.Parse(s.publicURL); err == nil && strings.EqualFold(host, u.Host) {
+			return s.publicURL
+		}
+	}
+	if isTailscaleHost(host) {
+		return "https://" + host
+	}
+	if pub := s.tunnel.State().PublicURL; pub != "" {
+		if u, err := url.Parse(pub); err == nil && strings.EqualFold(host, u.Host) {
+			return pub
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		return "https://" + host
+	}
+	return ""
+}
+
+func isTailscaleHost(host string) bool {
+	h := host
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		h = parsed
+	}
+	h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+	return strings.HasSuffix(h, ".ts.net") && len(h) > len(".ts.net")
 }
 
 func (s *Server) Handler() http.Handler {
@@ -274,6 +329,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"mode":            s.store.Mode(),
 		"uptime_sec":      stats.UptimeSec,
 		"tunnel_status":   tun.Status,
+		"public_url":      s.publicURL,
 		"mcp_sessions":    s.mcp.ActiveSessions(),
 		"sse_subscribers": s.hub.SubscriberCount(),
 		"goroutines":      runtime.NumGoroutine(),
@@ -311,7 +367,9 @@ func (s *Server) connectionModes() map[string]any {
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	tun := s.tunnel.State()
 	mcpURL := ""
-	if tun.PublicURL != "" {
+	if s.publicURL != "" {
+		mcpURL = fmt.Sprintf("%s/mcp/%s", s.publicURL, s.store.Token())
+	} else if tun.PublicURL != "" {
 		mcpURL = fmt.Sprintf("%s/mcp/%s", tun.PublicURL, s.store.Token())
 	}
 	combinedInstr, instrErr := s.store.ResolveSystemInstructions()
@@ -576,7 +634,7 @@ func (s *Server) isLoopbackHost(host string) bool {
 }
 
 func (s *Server) isLocalAdmin(r *http.Request) bool {
-	for _, hdr := range []string{"Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host", "Forwarded"} {
+	for _, hdr := range []string{"Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "Tailscale-Funnel-Request"} {
 		if r.Header.Get(hdr) != "" {
 			return false
 		}
@@ -590,6 +648,14 @@ func (s *Server) isLocalAdmin(r *http.Request) bool {
 func (s *Server) isLANHost(host string) bool {
 	if s.isLoopbackHost(host) {
 		return true
+	}
+	if isTailscaleHost(host) {
+		return false
+	}
+	if s.publicURL != "" {
+		if u, err := url.Parse(s.publicURL); err == nil && strings.EqualFold(host, u.Host) {
+			return false
+		}
 	}
 	if pub := s.tunnel.State().PublicURL; pub != "" {
 		if u, err := url.Parse(pub); err == nil && strings.EqualFold(host, u.Host) {
@@ -666,6 +732,14 @@ func (s *Server) cachedLocalNets() []*net.IPNet {
 func (s *Server) hostAllowed(r *http.Request) bool {
 	if s.isLoopbackHost(r.Host) {
 		return true
+	}
+	if isTailscaleHost(r.Host) && isLoopbackRemote(r.RemoteAddr) {
+		return true
+	}
+	if s.publicURL != "" {
+		if u, err := url.Parse(s.publicURL); err == nil && strings.EqualFold(r.Host, u.Host) {
+			return true
+		}
 	}
 	if pub := s.tunnel.State().PublicURL; pub != "" {
 		if u, err := url.Parse(pub); err == nil && strings.EqualFold(r.Host, u.Host) {

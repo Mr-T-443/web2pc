@@ -39,6 +39,7 @@ type cliFlags struct {
 	bind                   string
 	lan                    bool
 	hostname               string
+	publicURL              string
 	ipv4Only               bool
 	ipv6Only               bool
 	noTunnel               bool
@@ -72,6 +73,7 @@ func parseFlags() (cliFlags, string) {
 	flag.StringVar(&f.bind, "bind", "", "explicit bind IP/host (default: dual-stack IPv4+IPv6)")
 	flag.BoolVar(&f.lan, "lan", false, "expose WebUI on whole LAN over IPv4+IPv6 (tunnel still blocks WebUI)")
 	flag.StringVar(&f.hostname, "hostname", "", "override auto-detected LAN hostname")
+	flag.StringVar(&f.publicURL, "public-url", os.Getenv("WEB2PC_PUBLIC_URL"), "explicit public HTTPS base URL for Tailscale Funnel or reverse proxy")
 	flag.BoolVar(&f.ipv4Only, "ipv4-only", false, "bind IPv4 only (default: IPv4+IPv6 dual-stack)")
 	flag.BoolVar(&f.ipv6Only, "ipv6-only", false, "bind IPv6 only (default: IPv4+IPv6 dual-stack)")
 	flag.BoolVar(&f.noTunnel, "no-tunnel", false, "disable Cloudflare tunnel (local/LAN only)")
@@ -215,6 +217,7 @@ func runServer(f cliFlags, store *config.Store, hub *telemetry.Hub, ln net.Liste
 	mcpSrv := mcpserver.New(store, hub, wsCache, fsSvc, execMgr, gateMgr, authMgr, safetyEval, sysCol)
 	uiSrv = webui.NewServer(port, store, hub, wsCache, gateMgr, execMgr, tunMgr, authMgr, mcpSrv, safetyEval, sysCol)
 	uiSrv.SetLAN(f.lan)
+	uiSrv.SetPublicURL(f.publicURL)
 	uiSrv.SetStdio(f.stdio)
 	uiSrv.SetAccess(access)
 
@@ -275,6 +278,9 @@ func logStartup(f cliFlags, st config.Settings, store *config.Store, fsSvc *fsop
 		mcpserver.ServerVersion, runtime.GOOS, runtime.GOARCH, st.Mode, access.Port, f.lan, access.DualStack, st.CacheMB)
 	hub.Log(telemetry.LevelInfo, "SYS", "Project:   %s (rules=%v)", st.ProjectRoot, fsSvc.DetectInstructionFiles())
 	hub.Log(telemetry.LevelInfo, "SYS", "Dashboard: %s", access.PrimaryURL)
+	if pub := strings.TrimRight(strings.TrimSpace(f.publicURL), "/"); pub != "" {
+		hub.Log(telemetry.LevelInfo, "TUN", "Public MCP URL: %s/mcp/%s", pub, store.Token())
+	}
 }
 
 func printHelp() {
@@ -293,6 +299,7 @@ func applyINIRuntimeFlags(f *cliFlags, rt config.RuntimeFlags) {
 	}{
 		{"bind", rt.Bind, &f.bind},
 		{"hostname", rt.Hostname, &f.hostname},
+		{"public-url", rt.PublicURL, &f.publicURL},
 		{"log-file", rt.LogFile, &f.logFile},
 	} {
 		if !f.set[s.name] && s.val != "" {
